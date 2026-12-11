@@ -39,7 +39,7 @@ Grey boxes are where the agent stops and reports back.
 Ask the router, and it hands the request to the agent that does that job.
 
 ```mermaid
-flowchart LR
+flowchart TD
     U(["Seller, manager<br/>or RevOps"]) --> R["router"]
 
     subgraph S1["Find and qualify"]
@@ -85,7 +85,7 @@ All ten follow the same loop. The model only does the parts that need judgment. 
 answer, and a person approves before anything happens.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Request"] --> B["Tools load the facts<br/>rules computed in code"]
     B --> C["Model judges<br/>reasons first, decision last"]
     C --> D["Tool re-checks<br/>the model's answer"]
@@ -117,7 +117,7 @@ for the good ones.
 *support* or *not sales*.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Contact-sales form"] --> B["enrich_lead<br/>size, company email,<br/>existing customer"]
     B -- "company found" --> C["research_company"]
     B -- "no company" --> D
@@ -152,7 +152,7 @@ only one reply per lead is allowed. This is the reference agent; the others foll
 might fit, and what to ask.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Company name<br/>or domain"] --> B["find_account"]
     B -- "not found or<br/>more than one" --> S["Ask the rep<br/>or stop"]
     B -- "found" --> C["gather_sources"]
@@ -185,7 +185,7 @@ change to the lead.
 office, wrong person or unsubscribe.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Email reply"] --> B["Model picks a label<br/>reasons first"]
     B --> C["label_reply<br/>works out the change:<br/>status, pause, resume date"]
     C -- "unsubscribe" --> U["Do-not-contact set<br/>at once"]
@@ -216,7 +216,7 @@ allowed.
 of repeating the last email.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Quiet lead's<br/>email address"] --> B["check_follow_up<br/>allowed yet?<br/>which number?"]
     B -- "not allowed" --> S["Stop, list<br/>the blockers"]
     B -- "allowed" --> C["Model reads the thread,<br/>writes something new"]
@@ -248,7 +248,7 @@ customer name, even when asked to.
 just lost its champion.
 
 ```mermaid
-flowchart LR
+flowchart TD
     T["Daily schedule"] --> B["check_champions<br/>what changed, new company's fit,<br/>allowed actions"]
     B --> C["Model picks an action,<br/>writes the alert<br/>and any email"]
     C --> D["record_assessment"]
@@ -280,7 +280,7 @@ code.
 deals have stalled?".
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Question"] --> B["Model works out<br/>which metric and scope"]
     B --> C["Metric tools<br/>pipeline, win rate,<br/>coverage, stalled deals"]
     B --> D["query_opportunities<br/>filters and group-by,<br/>no SQL"]
@@ -304,7 +304,7 @@ flowchart LR
 **Use it when** a deal closed-lost and the reason in the CRM ("price") might not be the real one.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Opportunity id"] --> B["get_deal<br/>can it have<br/>a postmortem?"]
     B -- "no" --> S["Say why, stop"]
     B -- "yes" --> C["Model picks the reason,<br/>with quotes"]
@@ -337,7 +337,7 @@ points.
 **Use it when** a manager wants a fair, specific scorecard the rep can learn from.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Call id"] --> B["get_call<br/>talk share, questions,<br/>longest monologue"]
     B -- "can't be graded" --> S["Say why, stop"]
     B -- "ready" --> C["Model scores each part<br/>quote, reasoning, score"]
@@ -368,7 +368,7 @@ who have left.
 **Use it when** you want a tidy CRM without anyone merging records by hand.
 
 ```mermaid
-flowchart LR
+flowchart TD
     T["Weekly schedule"] --> B["scan_crm<br/>duplicates, empty fields,<br/>inactive owners"]
     B --> C["Model picks which<br/>duplicate to keep"]
     C --> D["record_merge_decision"]
@@ -397,7 +397,7 @@ for a fix and approves it, and the agent never makes up a value to fill a field.
 when it can't tell, or says when nothing fits.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Any request"] --> B["match_request<br/>keyword hint"]
     B --> C["Model decides"]
     C -- "clear" --> D["hand_off<br/>to one agent"]
