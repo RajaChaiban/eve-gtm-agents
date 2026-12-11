@@ -2,6 +2,9 @@
   "name": "eve-gtm-agents",
   "version": "0.0.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "imports": {
     "#*": "./agent/*",
     "#evals/*": "./evals/*"
