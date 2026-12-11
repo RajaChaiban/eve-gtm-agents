@@ -39,7 +39,7 @@ Grey boxes are where the agent stops and reports back.
 Ask the router, and it hands the request to the agent that does that job.
 
 ```mermaid
-flowchart TD
+flowchart LR
     U(["Seller, manager<br/>or RevOps"]) --> R["router"]
 
     subgraph S1["Find and qualify"]
