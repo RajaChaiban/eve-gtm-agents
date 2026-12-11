@@ -458,6 +458,11 @@ npx eve info --agent lead-qualifier
 npx eve build
 ```
 
+**Connect a real CRM (in progress).** [`packages/crm`](packages/crm) holds one connector
+interface with HubSpot and Salesforce implementations, chosen by `CRM_PROVIDER` in `.env.local`.
+No agent uses it yet; each agent will be wired to it in its own change. Until then every agent
+reads fixtures and writes to the local outbox. See [packages/crm/README.md](packages/crm/README.md).
+
 How the agents are built, and the rules every new agent must follow, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 

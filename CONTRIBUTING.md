@@ -91,6 +91,7 @@ Run from the repo root, one at a time:
 ```sh
 npx tsc
 node --test agents/<name>/tests/*.test.ts
+node --test packages/crm/tests/*.test.ts
 npx eve info --agent <name>
 npx eve eval --agent <name> --list
 ```
