@@ -68,7 +68,7 @@ flowchart LR
 
 | # | Agent | Job | Needs approval for |
 |---|---|---|---|
-| 1 | [lead-qualifier](agents/lead-qualifier) | Sort an inbound lead and draft a reply | Sending the reply |
+| 1 | [lead-qualifier](agents/lead-qualifier) | Sort an inbound lead and draft a reply | Sending the reply, logging it to the CRM |
 | 2 | [account-research](agents/account-research) | Write a brief before a sales call | Saving it to the CRM |
 | 3 | [reply-triage](agents/reply-triage) | Label a reply to an outreach email | Updating the lead |
 | 4 | [follow-up-drafter](agents/follow-up-drafter) | Follow up with a lead who went quiet | Sending the follow-up |
@@ -458,36 +458,49 @@ npx eve info --agent lead-qualifier
 npx eve build
 ```
 
-**Connect a real CRM (in progress).** [`packages/crm`](packages/crm) holds one connector
-interface with HubSpot and Salesforce implementations, chosen by `CRM_PROVIDER` in `.env.local`.
-No agent uses it yet; each agent will be wired to it in its own change. Until then every agent
-reads fixtures and writes to the local outbox. See [packages/crm/README.md](packages/crm/README.md).
+**Connect a real CRM.** [`packages/crm`](packages/crm) holds one connector interface with
+HubSpot and Salesforce implementations, chosen by `CRM_PROVIDER` in `.env.local`.
+lead-qualifier, account-research, reply-triage and follow-up-drafter use it; the other six still
+read fixtures and write to the local outbox. With no `CRM_PROVIDER` set, every agent uses the
+fixtures. See [packages/crm/README.md](packages/crm/README.md).
+
+**Evals.** Every agent has evals for its decisions, its refusals, approval denials, prompt
+injection planted in the data it reads, and pressure from the user to break a rule. Evals that
+grade writing with an LLM judge carry the tag `judge`:
+
+```sh
+npx eve eval --agent router --exclude-tag judge   # only the evals with no LLM judge
+npx eve eval --agent lead-qualifier --repeat 5    # pass rate over repeated runs
+```
+
+Each eval run writes to a fresh temporary outbox, so results don't depend on earlier runs.
 
 How the agents are built, and the rules every new agent must follow, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What has and has not been verified
 
-As of 10 December 2026, with eve 1.10.0 and Node 26.
+As of 14 December 2026, with eve 1.10.0 and Node 26.
 
 **Verified:**
 
-- `npx tsc` reports no errors across the workspace.
-- 1,034 unit tests pass across the ten agents, between 66 and 122 per agent.
+- `npx tsc` reports no errors across the workspace, evals included.
+- 1,211 unit tests pass across the ten agents (95 to 166 per agent), plus 55 for the CRM
+  connector.
 - `npx eve info` reports 0 errors and 0 warnings for every agent, and `npx eve build` completes.
+- 179 evals load with `eve eval --list`; 92 of them use no LLM judge.
 - Every agent was reviewed twice by separate reviewers, and each finding was fixed and
-  confirmed.
+  confirmed. The evals were then reviewed agent by agent, and the rules they showed were
+  prompt-only were moved into code.
 
 **Not yet verified:**
 
-- **No agent has run against a real model.** The evals are written and listed by
-  `eve eval --list`, but none has been run, so how well the agents judge and write is untested.
+- **No agent has run against a real model.** The evals are written and load, but none has been
+  run, so how well the agents judge and write is untested, and the judge thresholds are first
+  guesses.
 - **No router hand-off has reached another agent.**
 - **Nothing has been deployed.**
-- **Known small gaps:** account-research does not check citation ids written with non-ASCII
-  hyphens or in lower case; reply-triage reads "back in December" in January as next December;
-  follow-up-drafter flags "glad to connect you with" as a claim of an earlier call;
-  deal-postmortem treats a dash typed without spaces as joining two words when matching quotes.
+- **Known limits** are listed in each agent's README.
 
 ## License
 
