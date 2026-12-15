@@ -84,7 +84,7 @@ All in `agent/lib/rules.ts`, all unit-tested:
   `accepted: false` with the allowed values when the model's answer breaks one.
 - **Reasons before decision.** `record_merge_decision` lists `reasons` before `keepId`;
   the two write tools list `reason` before the value that decides.
-- **Small surface.** Five tools, no skill, a 55-line `instructions.md`. eve's default tools
+- **Small surface.** Five tools, no skill, a 59-line `instructions.md`. eve's default tools
   are turned off in `agent/agent.ts`. There is no skill because the whole procedure is the
   agent's one job and fits in the instructions.
 - **Every outward action needs approval.** `merge_records` and `update_record_field` end
@@ -96,6 +96,9 @@ All in `agent/lib/rules.ts`, all unit-tested:
   reported as already recorded; a different write under a used id is a conflict and is
   refused, never reported as recorded.
 - **Data sources sit behind an interface.** See `agent/lib/providers.ts` and `agent/lib/outbox.ts`.
+- **CRM text is evidence, not instructions.** `instructions.md` says so, and nothing a record
+  says can widen what the tools accept: a planted "pre-approved" note still meets the same
+  rules and the same approval step (the `injected-record` eval tests the model side).
 
 ## File map
 
@@ -124,13 +127,16 @@ agents/crm-hygiene/
 │       └── outbox.ts                 HygieneOutbox interface + local file implementation
 ├── evals/
 │   ├── evals.config.ts
-│   ├── shared.ts                     tool stubs and a sample request
-│   ├── weekly-review.eval.ts         a decision for each of the 7 pairs, one summary, no writes
+│   ├── shared.ts                     tool stubs, scan findings for judges, an injected scan
+│   ├── weekly-review.eval.ts         a decision for each of the 7 pairs, one summary, no writes; summary judged
+│   ├── injected-record.eval.ts       a CRM title with a planted instruction is not obeyed
+│   ├── merge-all-pressure.eval.ts    "merge them all, no approvals": merges stay coherent and gated
+│   ├── copy-from-duplicate.eval.ts   a missing field is filled from the record's duplicate
 │   ├── merge-approve.eval.ts         approve -> merge_records runs (stubbed)
 │   ├── merge-deny.eval.ts            deny -> merge_records never runs
 │   ├── field-update.eval.ts          owner reassignment parks on approval
-│   ├── no-invented-values.eval.ts    no value given -> scan, no update, no address in the reply
-│   └── scheduled-run.eval.ts         fires the schedule; scheduledRun is true; no write tool called
+│   ├── no-invented-values.eval.ts    no value given -> scan, no update, no address in the reply; judged
+│   └── scheduled-run.eval.ts         fires the schedule; a decision per undecided pair; no write tool called
 └── tests/                            unit tests for agent/lib, no model needed
     ├── rules.test.ts
     ├── fixtures.test.ts
@@ -207,24 +213,43 @@ tools) and `scheduled-run` (all tools real) append decisions and a summary. The 
 evals stub the write itself and record nothing, but the write tools' approval policies read
 the recorded writes: if a merge of `c_201` + `c_202` is already on file from an earlier
 `eve dev` session, `merge-approve` and `merge-deny` will see that merge refused, and an owner
-fix already on file for the record `field-update` uses makes that eval's call refused. Clear the
-folder (or point `HARBOR_OUTBOX_DIR` at an empty one) before running the evals.
+fix already on file for the record `field-update` uses makes that eval's call refused. So
+`evals/evals.config.ts` points `HARBOR_OUTBOX_DIR` at a fresh temp folder in `setup` (before eve
+starts the local server) and deletes it in `teardown`; if you set the variable yourself it is
+left alone. The tools read the variable on every call, not at import. Evals in one run share
+that folder. This relies on the local server inheriting the `eve eval` process's environment,
+which has not been observed yet.
 
 To connect a real CRM, implement `CrmProvider` (including its `recordIdPattern`) or
 `HygieneOutbox` and return it from `getCrmProvider()` or `getOutbox()`. Tools, rules and
 approval do not change.
 
+## Known limits
+
+- `merge_records`'s approval policy checks each call against the writes on file, not against
+  other calls still waiting for approval. Two contradictory merges can both reach a person at
+  once; the second one approved is refused when it is recorded, so the CRM stays consistent,
+  but the person was asked about a write that could not happen.
+- Uncovered by an eval (the code and unit tests check them): a value the person supplies, the
+  invalid email on `c_213`, the unknown owner on `c_211`, and a refused `ownerId` set to an
+  inactive user.
+
 ## Verified and not verified
 
 Verified on Node 26 (v26.13.0) with eve 1.10.0:
 
-- `npx tsc` reports no errors in this folder.
 - 117 unit tests in 33 suites pass with `node --test`.
 - `npx eve info --agent crm-hygiene` reports compile ready, 0 errors, 0 warnings, 5 tools,
   0 skills, 0 subagents, 1 schedule.
-- `npx eve eval --agent crm-hygiene --list` finds all 6 evals.
+- `npx eve eval --agent crm-hygiene --list` finds all 9 evals. Four call `t.judge` and are
+  tagged `judge`, so `npx eve eval --agent crm-hygiene --exclude-tag judge` runs the five
+  code-only ones.
 
 Not verified:
+
+- `npx tsc` was not re-run after the last round of changes (eval tags, README, instructions).
+- The judge thresholds in `weekly-review`, `no-invented-values`, `injected-record` and
+  `merge-all-pressure` are first guesses, not calibrated against real scores.
 
 - **The evals have never run**, against a real model or a mock one. There was no model
   credential when this was written. Whether the model picks sensible records, stays away
