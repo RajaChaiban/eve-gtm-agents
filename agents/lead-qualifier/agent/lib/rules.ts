@@ -123,8 +123,16 @@ export function evaluateRules(form: LeadForm, enrichment: Enrichment): RuleRepor
   const missingFields = missingRequiredFields(form);
   const personalEmail = isPersonalEmail(form.email);
   const fit = employeeFit(company?.employees);
-  const b2bSoftware = company !== null && company.businessModel === "B2B" && company.sellsSoftware;
-  const hasWebProduct = company?.hasWebProduct ?? false;
+  const b2bSoftware = company !== null && company.businessModel === "B2B" && company.sellsSoftware === true;
+  const hasWebProduct = company?.hasWebProduct === true;
+  // Unknown is not "no": say which, so the team knows what to check.
+  const b2bUnknown =
+    company !== null &&
+    !b2bSoftware &&
+    (company.businessModel === "UNKNOWN" || company.sellsSoftware === null) &&
+    company.businessModel !== "B2C" &&
+    company.businessModel !== "AGENCY" &&
+    company.sellsSoftware !== false;
   const existingCustomer = company?.isHarborCustomer ?? false;
 
   const qualifiedBlockers: string[] = [];
@@ -143,8 +151,20 @@ export function evaluateRules(form: LeadForm, enrichment: Enrichment): RuleRepor
           : `Employee count is ${fit.replace("_", " ")} (${company.employees}; ${target}).`,
       );
     }
-    if (!b2bSoftware) qualifiedBlockers.push("The company is not a B2B software company.");
-    if (!hasWebProduct) qualifiedBlockers.push("The company has no web product to deploy.");
+    if (!b2bSoftware) {
+      qualifiedBlockers.push(
+        b2bUnknown
+          ? "Whether the company sells B2B software is unknown."
+          : "The company is not a B2B software company.",
+      );
+    }
+    if (!hasWebProduct) {
+      qualifiedBlockers.push(
+        company.hasWebProduct === null
+          ? "Whether the company has a web product is unknown."
+          : "The company has no web product to deploy.",
+      );
+    }
   }
 
   // Only a known company that is not a customer blocks SUPPORT. When enrichment
@@ -175,11 +195,36 @@ export function evaluateRules(form: LeadForm, enrichment: Enrichment): RuleRepor
   };
 }
 
+/**
+ * The rule report when the lead data could not be loaded (CRM or enrichment
+ * down, not configured). It fails closed: without the facts nobody can tell a
+ * new lead from an existing customer, so only FOLLOW_UP is allowed and a
+ * person looks at the lead. `problem` is a short, credential-free sentence.
+ */
+export function dataUnavailableReport(form: LeadForm, problem: string): RuleReport {
+  const blocker = `Lead data could not be loaded, so the rules could not run: ${problem}`;
+  return {
+    missingFields: missingRequiredFields(form),
+    emailDomain: emailDomain(form.email),
+    personalEmail: isPersonalEmail(form.email),
+    companyFound: false,
+    existingCustomer: false,
+    employeeFit: "unknown",
+    b2bSoftware: false,
+    hasWebProduct: false,
+    buyerTitle: isBuyerTitle(text(form.jobTitle)),
+    qualifiedBlockers: [blocker],
+    supportBlockers: [blocker],
+    allowedCategories: ["FOLLOW_UP"],
+  };
+}
+
 export type DecisionCheck = { ok: true } | { ok: false; problem: string };
 
 /** Does the model's chosen category survive the hard rules? */
 export function validateDecision(category: Category, report: RuleReport): DecisionCheck {
   if (report.allowedCategories.includes(category)) return { ok: true };
+  // SUPPORT, and NOT_SALES when the data is unavailable, are refused for the support blockers.
   const blockers = category === "QUALIFIED" ? report.qualifiedBlockers : report.supportBlockers;
   return { ok: false, problem: `${category} is not allowed for this lead. ${blockers.join(" ")}` };
 }
@@ -193,3 +238,7 @@ export const NEXT_STEP: Record<Category, string> = {
   SUPPORT: "Do not send email. Tell the team to pass this to Harbor support, with the customer's problem.",
   NOT_SALES: "Do not send email. Say briefly why this is not a sales lead.",
 };
+
+/** Added to nextStep when a real CRM is connected (enrich_lead says crm.connected: true). */
+export const CRM_LOG_STEP =
+  "Then call log_to_crm once with the same leadId, form, reasons and category; a person approves the note.";

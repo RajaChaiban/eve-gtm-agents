@@ -1,7 +1,8 @@
 import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
-import { approvalPrompt, checkSend, EMAIL_LIMITS, type SendRequest } from "../lib/email-rules.ts";
+import { approvalPrompt, checkSend, EMAIL_LIMITS, type SendCheck, type SendRequest } from "../lib/email-rules.ts";
+import { checkLead } from "../lib/lead-check.ts";
 import { getOutbox } from "../lib/outbox.ts";
 import { getLeadDataProvider } from "../lib/providers.ts";
 import { leadFormSchema } from "../lib/schemas.ts";
@@ -25,12 +26,20 @@ function outboxId(ctx: { session: { id: string }; callId: string }): string {
  * has recorded a reply to this lead. Nothing here trusts an earlier call. A
  * record under this call's own id is a replay of this call, not another reply.
  */
-async function check(request: SendRequest, sendId: string) {
-  const [enrichment, earlier] = await Promise.all([
-    getLeadDataProvider().enrichLead(request.lead.email),
+async function check(request: SendRequest, sendId: string): Promise<SendCheck> {
+  const [lead, earlier] = await Promise.all([
+    checkLead(getLeadDataProvider(), request.lead),
     getOutbox().findByLead(request.leadId),
   ]);
-  return checkSend(request, enrichment, earlier && earlier.id !== sendId ? earlier : undefined);
+  // Fails closed: without the lead data nobody can tell a new lead from a
+  // customer or a do-not-contact person, so no email goes to a person to approve.
+  if (!lead.ok) {
+    return {
+      ok: false,
+      problems: [`${lead.error.message} No email can be sent while the lead data is unavailable; tell the sales team.`],
+    };
+  }
+  return checkSend(request, lead.enrichment, earlier && earlier.id !== sendId ? earlier : undefined);
 }
 
 export default defineTool({

@@ -9,7 +9,7 @@ export default defineAgent({
   reasoning: "low",
   // Turn off eve's optional default tools (the list is in eve's docs,
   // concepts/built-in-tools.md). They need no approval and some reach the
-  // network. What remains: the four tools in agent/tools/, plus eve__skill,
+  // network. What remains: the five tools in agent/tools/, plus eve__skill,
   // the catalog tool eve adds to load the reply-email skill. defaultTools
   // does not remove catalog tools.
   defaultTools: false,

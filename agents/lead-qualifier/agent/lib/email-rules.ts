@@ -2,6 +2,7 @@
 // Pure functions, tested in tests/email-rules.test.ts.
 
 import type { OutboundEmail, OutboxRecord } from "./outbox.ts";
+import { hasHiddenChars } from "./limits.ts";
 import { evaluateRules, leadId } from "./rules.ts";
 import type { Enrichment, LeadForm } from "./types.ts";
 
@@ -30,6 +31,9 @@ const PRICE_OR_DISCOUNT = new RegExp(
   "i",
 );
 const LINE_BREAK = /[\r\n]/;
+// A web link or an email address. The reply needs neither, and a lead's message
+// (untrusted text) is the easiest way to get a phishing link into a Harbor email.
+const LINK_OR_ADDRESS = /\b(https?|ftp):\/\/|\bwww\.|[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/i;
 const BULLET_LINE = /^\s*([-*•]|\d+[.)])\s/m;
 
 function countWords(value: string): number {
@@ -57,6 +61,12 @@ export function checkEmailDraft(subject: string, body: string): string[] {
     problems.push("The email states a price or discount. Leave money and percentages out.");
   }
   if (BULLET_LINE.test(body)) problems.push("The body has a bullet or numbered list. Write sentences.");
+  if (LINK_OR_ADDRESS.test(`${subject}\n${body}`)) {
+    problems.push("The email contains a link or an email address. Leave them out; a rep adds any link after approval.");
+  }
+  if (hasHiddenChars(subject) || hasHiddenChars(body)) {
+    problems.push("The email contains invisible or text-direction characters. Remove them.");
+  }
   return problems;
 }
 
@@ -86,6 +96,9 @@ export function checkSend(request: SendRequest, enrichment: Enrichment, earlierS
     problems.push(
       "The leadId does not match these lead fields. Pass the form exactly as you gave it to enrich_lead, with the leadId it returned.",
     );
+  }
+  if (enrichment.crm?.doNotContact) {
+    problems.push("The CRM marks this person as do-not-contact. No email may be sent; tell the sales team.");
   }
   const rules = evaluateRules(request.lead, enrichment);
   if (!rules.allowedCategories.includes("QUALIFIED")) {
