@@ -1,6 +1,6 @@
 import { defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
-import { validateHandOff } from "../lib/rules.ts";
+import { handOffRefusal, validateHandOff } from "../lib/rules.ts";
 import { agentNameSchema } from "../lib/schemas.ts";
 
 // The ROUTE decision and the delivery are one step: this tool takes the reasons
@@ -10,16 +10,22 @@ import { agentNameSchema } from "../lib/schemas.ts";
 // The nine peers in agent/subagents/ are declared with tool: false, so the model
 // cannot call them directly; every hand-off passes the same rule check here.
 //
-// It needs no approval: it sends a message to a sibling agent and changes
-// nothing outside the workspace. Each peer gates its own outward actions, and
-// eve shows a peer's approval request on the router's session.
+// It needs no person's approval: it sends a message to a sibling agent and
+// changes nothing outside the workspace. Each peer gates its own outward
+// actions, and eve shows a peer's approval request on the router's session.
+//
+// The hand-off rules (validateHandOff in lib/rules.ts) run in the approval
+// policy, before the call starts. eve runs the policy even when an eval stubs
+// this tool (a stub replaces `execute` only), so the evals hit the same rules as
+// production. execute checks again, for a policy that got no usable input.
 export default defineWorkflowTool({
   description:
     "ROUTE: hand the request to one agent from the routing table and wait for its reply. Give the reasons " +
     "first, then the agent, then the message. The agent sees nothing but `message`: no earlier conversation, " +
     "so put the whole request in it, in the user's words, including any form, email text or record id. " +
-    "Returns delivered: false with the problem when a rule is broken (fix it, or record CLARIFY or " +
-    "NEEDS_INPUT instead) or when the agent fails (tell the user; do not try another agent).",
+    "A call that breaks a rule is refused before it starts, with the reason (fix it, or record CLARIFY or " +
+    "NEEDS_INPUT instead). Returns delivered: false with the problem when the agent fails (tell the user; " +
+    "do not try another agent).",
   // Key order is deliberate: the model writes `reasons` before choosing the agent.
   inputSchema: z.object({
     reasons: z
@@ -33,6 +39,10 @@ export default defineWorkflowTool({
       .min(1)
       .describe("The complete request for the agent, in the user's words, with every detail the user gave."),
   }),
+  approval: ({ toolInput }) => {
+    const reason = handOffRefusal(toolInput);
+    return reason === null ? "not-applicable" : { type: "denied", reason };
+  },
   async execute({ agent, message }, ctx) {
     "use workflow";
 

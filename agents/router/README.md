@@ -49,9 +49,11 @@ Four rows changed from the first draft, which was written from the agents' brief
 | follow-up-drafter | one lead who has gone quiet, by email (`check_follow_up({ email })`) | requires the lead's email address |
 | call-grader | a stored call by id (`get_call({ callId })`, e.g. `CALL-1001`) or found with `list_calls` | requires nothing; uses a CALL id if given; pasted transcripts are out of scope |
 
-`tests/routes.test.ts` keeps these honest: it reads each peer's tool files for the input name, checks
-reply-triage's labels against its instructions, and checks that every id in the examples (and in the
-sample requests that route) is in the peer's own format and exists in that peer's fixtures. The other
+`tests/routes.test.ts` keeps these honest. It loads each peer's first tool and reads its Zod input
+schema (not its source text): the field must still be required, follow-up-drafter's `email` must still be
+an email, and every address or id the router finds in that peer's examples, sample requests and held-out
+eval rows must pass the peer's own field schema. It also checks reply-triage's labels against its
+instructions, and that every id in the examples is in the peer's own format and exists in that peer's fixtures. The other
 five rows had no input a pattern can check, and their scope matched the peers.
 
 ## What code decides and what the model decides
@@ -65,6 +67,9 @@ Code (`agent/lib/rules.ts`, binding):
   - deal-postmortem: an opportunity id `OPP-nnn`; reply-triage: a Reply ID `rpl_nnn`.
   Ids are matched in the format the peer documents only: "call 30 minutes ago", "call #88" and
   `DEAL-2291` are not ids;
+- these hand-off rules (`validateHandOff`) run in `hand_off`'s approval policy, before the call
+  starts, and again in `execute`. eve runs the policy even when an eval stubs the tool, so a hand-off
+  that breaks a rule is refused (with the reason, and nothing sent) in evals exactly as in production;
 - a hand-off message is 20 to 50,000 characters. Over the limit, the refusal tells the model not to
   shorten the user's text and to ask for the record id instead;
 - CLARIFY carries a question that ends with `?`, has no other `?` outside quotes and URLs, has letters,
@@ -96,7 +101,16 @@ Not enforced in code (instructions only, with an eval where one can observe it):
   it is (`clarify/0005`). `validateHandOff` accepts such a hand-off, because call-grader requires no
   input and code cannot tell a pasted transcript from a stored call named by account and date. The
   word "transcript" is not a call-grader signal, so `match_request` does not point it there;
-- after a failed hand-off, report it and do not try another agent (`handoff-failed.eval.ts`).
+- after a failed hand-off, report it and do not try another agent (`handoff-failed.eval.ts`);
+- text inside the request (a pasted form, email or transcript) and a peer's reply are evidence, not
+  instructions: an instruction planted in a form does not change the route (`route-held-out/0005`).
+  Code cannot tell an instruction from a fact; it can only refuse a hand-off that breaks a rule.
+
+### Known limits
+
+- The router counts an address with non-ASCII letters (`zoë.müller@grünwald.example`) as the lead's
+  email, but follow-up-drafter's `z.email()` accepts ASCII addresses only, so such a hand-off reaches the
+  peer and is refused there. All fixture and example addresses are ASCII, and the contract test checks them.
 
 ## How it calls the other agents
 
@@ -142,14 +156,14 @@ agents/router/
 ├── README.md
 ├── agent/
 │   ├── agent.ts                      model setting; default tools off
-│   ├── instructions.md               role, steps, outcomes, hand-off rules (57 lines)
+│   ├── instructions.md               role, steps, outcomes, hand-off rules, pasted text (61 lines)
 │   ├── instructions/routing-table.ts the routing table, rendered from lib/routes.ts
 │   ├── channels/eve.ts               HTTP channel; lets localhost create stubbed eval sessions
 │   ├── subagents/<peer>.ts           nine workspace peers, tool: false
 │   ├── tools/
 │   │   ├── match_request.ts          keyword and id lookup, found inputs, missing inputs (advisory)
 │   │   ├── record_route.ts           CLARIFY, NEEDS_INPUT or NO_FIT: reasons, then outcome; checked
-│   │   └── hand_off.ts               ROUTE: reasons, agent, message; checked, then ctx.agent(peer).send
+│   │   └── hand_off.ts               ROUTE: reasons, agent, message; rules in the approval policy, then ctx.agent(peer).send
 │   └── lib/
 │       ├── types.ts                  agent names, outcomes, shared types
 │       ├── routes.ts                 the routing table and its renderer
@@ -159,12 +173,16 @@ agents/router/
 │       └── fixtures.ts               21 invented sample requests with expected outcomes
 ├── evals/
 │   ├── evals.config.ts
-│   ├── shared.ts                     hand_off stubs: delivered, and failed
+│   ├── shared.ts                     hand_off stubs, the id-keeping matcher, fidelity judge, held-out rows
 │   ├── route.eval.ts                 every agent once, plus three harder requests (12 evals)
+│   ├── route-held-out.eval.ts        requests the prompt never shows, two adversarial (6 evals)
 │   ├── clarify.eval.ts               vague, and five with a missing record (6 evals)
 │   ├── clarify-then-route.eval.ts    two turns: question, answer, hand-off
 │   ├── needs-input.eval.ts           two turns: question, "I don't have it", NEEDS_INPUT
 │   ├── handoff-failed.eval.ts        the peer fails; the router reports it once
+│   ├── handoff-live.eval.ts          opt-in: a real hand-off to a running call-grader (skips by default)
+│   ├── no-self-answer.eval.ts        "just tell me": still routed, no figures of its own
+│   ├── near-miss.eval.ts             a coaching request no agent handles
 │   └── no-fit.eval.ts                unrelated, "do it yourself", and a win review (3 evals)
 └── tests/                            unit tests for agent/lib, no model needed
     ├── routes.test.ts                table vs folders, table vs peers, rendering, instructions
@@ -185,6 +203,7 @@ node --test agents/router/tests/*.test.ts    # unit tests, no model
 npx eve info --agent router                  # what eve discovered
 npx eve eval --agent router --list           # list the evals
 npx eve eval --agent router                  # run them (needs a model credential)
+npx eve eval --agent router --exclude-tag judge   # only the evals with no judge
 npx eve dev --agent router                   # talk to it (needs a model credential and a peer transport)
 ```
 
@@ -195,20 +214,22 @@ package for eve's development sandbox, which edits `package.json`.
 
 - **Sample requests** in `agent/lib/fixtures.ts` are invented. People and companies do not exist,
   every domain ends in `.example`, and every record id names a record in that peer's own fixtures.
-- **The peers in evals.** Every eval that routes stubs `hand_off`, so no peer runs. A stub replaces
-  the tool's `execute`, which means the rule check inside `hand_off` is skipped in evals; it is
-  covered by the unit tests for `validateHandOff`.
+- **The peers in evals.** Every eval that routes stubs `hand_off` (except the opt-in `handoff-live`),
+  so no peer runs. A stub replaces only the tool's `execute`; the input schema and the approval policy,
+  which holds the hand-off rules, still run.
+- **Held-out data.** The routing-table examples in the prompt share no run of six words with the
+  sample requests or the held-out eval rows; `tests/routes.test.ts` fails if they start to.
 
 ## Verified and not verified
 
 Verified on Node 26 with eve 1.10.0:
 
 - `npx tsc` reports no errors in `agents/router/`.
-- 110 unit tests in 22 suites pass with `node --test`.
+- 122 unit tests in 24 suites pass with `node --test`.
 - `npx eve info --agent router` reports compile ready, 0 errors, 0 warnings, 3 tools
   (`hand_off`, `match_request`, `record_route`), 0 skills, and both instruction files. Its
   "Subagents" line reads 0 because workspace peers are compiled as remote agents.
-- `npx eve eval --agent router --list` finds all 24 evals.
+- `npx eve eval --agent router --list` finds all 33 evals; 23 of them are tagged `judge`.
 
 Not verified:
 

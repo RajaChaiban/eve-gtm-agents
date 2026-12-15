@@ -5,6 +5,7 @@ import {
   NEXT_STEP,
   countQuestionMarks,
   detectInputs,
+  handOffRefusal,
   hasSignal,
   isSingleQuestion,
   keywordVerdict,
@@ -370,6 +371,32 @@ describe("validateHandOff", () => {
         .missingInputs,
       ["reply_id"],
     );
+  });
+});
+
+describe("handOffRefusal (hand_off's approval policy)", () => {
+  it("lets a hand-off that passes validateHandOff run", () => {
+    assert.equal(
+      handOffRefusal({ reasons: ["x"], agent: "deal-postmortem", message: "Why did we lose OPP-1003 last quarter?" }),
+      null,
+    );
+  });
+
+  it("refuses with validateHandOff's problem, so the rule text lives in one place", () => {
+    const message = "Draft a follow-up to Priya at Tallgrass, she has gone quiet.";
+    const reason = handOffRefusal({ agent: "follow-up-drafter", message });
+    const check = validateHandOff("follow-up-drafter", message);
+    assert.equal(check.ok, false);
+    assert.ok(reason !== null && !check.ok && reason.endsWith(check.problem));
+    assert.match(reason, /nothing was sent/);
+    assert.match(handOffRefusal({ agent: "router", message: "Please route this request somewhere." }) ?? "", /itself/);
+    assert.match(handOffRefusal({ agent: "lead-qualifier", message: "short" }) ?? "", /characters/);
+  });
+
+  it("leaves input it cannot read to the schema and execute", () => {
+    for (const input of [undefined, null, "text", {}, { agent: "call-grader" }, { agent: 1, message: "x" }]) {
+      assert.equal(handOffRefusal(input), null);
+    }
   });
 });
 

@@ -261,6 +261,21 @@ export function validateHandOff(agent: string, message: string): Check {
   return { ok: true };
 }
 
+/**
+ * The reason to refuse a hand_off call before it starts, or null to let it run.
+ * Used by hand_off's approval policy, which eve runs even when an eval stubs the
+ * tool. Input that is missing or not shaped like a hand-off returns null: the
+ * input schema and execute deal with it.
+ */
+export function handOffRefusal(input: unknown): string | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { agent, message } = input as { agent?: unknown; message?: unknown };
+  if (typeof agent !== "string" || typeof message !== "string") return null;
+  const check = validateHandOff(agent, message);
+  if (check.ok) return null;
+  return `Refused by the router's rules in code; nothing was sent. ${check.problem}`;
+}
+
 /** What the router does after record_route accepts each outcome. */
 export const NEXT_STEP: Record<RecordedOutcome, string> = {
   CLARIFY: "Ask the user your one question and stop. Do not call hand_off in this turn.",
