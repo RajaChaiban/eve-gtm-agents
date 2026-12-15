@@ -168,6 +168,16 @@ describe("parseResumeDate", () => {
     // A month that ended more than 60 days ago is still next year's.
     assert.equal(resume("Check back in September."), "2027-09-01");
   });
+  it("reads the month or quarter the reply was sent in as under way, not next year's", () => {
+    // Read on 9 December: December and Q4 are now. Not a future return date.
+    assert.equal(resume("I'm back in December, but it's busy."), null);
+    assert.equal(resume("Back in Q4."), null);
+    // An end cue still ends on the last day of the month or quarter.
+    assert.equal(resume("On leave through December."), "2027-01-01");
+    assert.equal(resume("Busy through Q4."), "2027-01-01");
+    // Later in the month still counts as a future date.
+    assert.equal(resume("Back in late December."), "2026-12-21");
+  });
   it("reads a number of years", () => {
     assert.equal(resume("Reach out in 3 years."), "2029-12-10"); // 9 December 2029 is a Sunday
   });

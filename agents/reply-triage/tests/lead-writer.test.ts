@@ -110,6 +110,23 @@ describe("lead writer", () => {
     });
   });
 
+  it("scopes the latest label and the label count to the session", async () => {
+    await withTempDir(async (dir) => {
+      const writer = fileLeadWriter(dir, fixedNow);
+      await writer.recordLabel("rpl_004", "not_interested", null, "session-a");
+      await writer.recordLabel("rpl_004", "interested", change, "session-b");
+      await writer.recordLabel("rpl_004", "not_now", null, "session-b");
+      assert.equal((await writer.latestLabel("rpl_004", "session-a"))?.label, "not_interested");
+      assert.equal((await writer.latestLabel("rpl_004", "session-b"))?.label, "not_now");
+      assert.equal(await writer.latestLabel("rpl_004", "session-c"), null);
+      assert.equal(await writer.countLabels!("rpl_004", "session-a"), 1);
+      assert.equal(await writer.countLabels!("rpl_004", "session-b"), 2);
+      // Lines written with no session are their own scope.
+      assert.equal(await writer.latestLabel("rpl_004"), null);
+      assert.equal((await readJsonLines<{ sessionId?: string }>(join(dir, "reply-triage-labels.jsonl")))[0]?.sessionId, "session-a");
+    });
+  });
+
   it("keeps suppressions and updates apart: a suppression needs no update", async () => {
     await withTempDir(async (dir) => {
       const writer = fileLeadWriter(dir, fixedNow);

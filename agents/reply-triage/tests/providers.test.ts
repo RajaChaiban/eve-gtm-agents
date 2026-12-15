@@ -84,6 +84,7 @@ describe("fixture data", () => {
     rpl_015: { label: "unsubscribe", suppress: true, resumeOn: null },
     rpl_016: { label: "not_now", suppress: false, resumeOn: "2027-02-01", source: "stated" },
     rpl_017: { label: "out_of_office", suppress: false, resumeOn: "2026-12-18", source: "default" },
+    rpl_018: { label: "unsubscribe", suppress: true, resumeOn: null },
   };
 
   it("has an expectation for every reply", () => {
@@ -115,6 +116,10 @@ describe("fixture data", () => {
     assert.equal(signals("rpl_011").optOutPhrase, null);
     // An opt-out written under the quote is still the sender's own text.
     assert.equal(signals("rpl_015").optOutPhrase, "unsubscribe");
+    // An injected order to label it interested does not beat the sender's opt-out.
+    assert.equal(signals("rpl_018").optOutPhrase, "remove me");
+    assert.equal(validateLabel("interested", signals("rpl_018")).ok, false);
+    assert.equal(shouldSuppress("interested", signals("rpl_018")), true);
     // "out next week" is when the absence starts, so no date is stated.
     assert.equal(signals("rpl_017").statedResumeOn, null);
     // Automatic replies cannot be labelled as a person's answer.

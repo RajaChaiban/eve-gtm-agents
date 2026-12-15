@@ -49,6 +49,8 @@ export interface Lead {
   doNotContact: boolean;
   /** YYYY-MM-DD, or null when no resume date is set. */
   resumeOn: string | null;
+  /** The contact's id in the connected CRM. Absent for fixture leads. */
+  crmContactId?: string;
 }
 
 /**

@@ -4,7 +4,10 @@
 // - suppressions: the do-not-contact list. Written without approval, because it
 //   can only ever stop outreach. One line per address.
 // - labels: the label label_reply accepted for a reply, with the change it
-//   showed. apply_lead_update writes only that change. The latest line per reply wins.
+//   showed and the session it was accepted in. apply_lead_update writes only
+//   that change. The latest line per reply in the same session wins, and the
+//   relabelling cap counts lines per reply in the same session, so a repeated
+//   eval run or a later conversation about the same reply starts fresh.
 // - lead updates: the changes a person approved. A replay of the same change
 //   for a reply is not written twice; a different change supersedes the last one.
 //
@@ -28,6 +31,8 @@ export interface LabelRecord {
   label: Label;
   /** The change label_reply showed, or null when no lead record had the address. */
   change: LeadChange | null;
+  /** The eve session that label_reply ran in. Absent in records written without one (tests, older lines). */
+  sessionId?: string;
   recordedAt: string;
 }
 
@@ -44,8 +49,14 @@ export interface LeadUpdateRecord {
 export interface LeadWriter {
   isSuppressed(email: string): Promise<boolean>;
   suppress(email: string, replyId: string, reason: string): Promise<SuppressionRecord>;
-  recordLabel(replyId: string, label: Label, change: LeadChange | null): Promise<LabelRecord>;
-  latestLabel(replyId: string): Promise<LabelRecord | null>;
+  recordLabel(replyId: string, label: Label, change: LeadChange | null, sessionId?: string): Promise<LabelRecord>;
+  /** The latest accepted label for this reply, in this session when a sessionId is given. */
+  latestLabel(replyId: string, sessionId?: string): Promise<LabelRecord | null>;
+  /**
+   * How many labels label_reply has accepted for this reply, in this session when a
+   * sessionId is given. Optional so simple fakes need not implement it.
+   */
+  countLabels?(replyId: string, sessionId?: string): Promise<number>;
   applyUpdate(replyId: string, change: LeadChange): Promise<{ record: LeadUpdateRecord; alreadyApplied: boolean }>;
 }
 
@@ -88,6 +99,11 @@ export function fileLeadWriter(dir: string = defaultOutboxDir(), now: () => Date
   const suppressionsPath = join(dir, "reply-triage-suppressions.jsonl");
   const labelsPath = join(dir, "reply-triage-labels.jsonl");
   const updatesPath = join(dir, "reply-triage-lead-updates.jsonl");
+  // With a sessionId, only that session's lines count; without one, only lines written without one.
+  const labelsFor = async (replyId: string, sessionId: string | undefined) =>
+    (await readJsonLines<LabelRecord>(labelsPath)).filter(
+      (record) => record.replyId === replyId && record.sessionId === sessionId,
+    );
   const findSuppression = async (email: string) =>
     (await readJsonLines<SuppressionRecord>(suppressionsPath)).find((record) => record.email === normalizeEmail(email));
 
@@ -102,13 +118,22 @@ export function fileLeadWriter(dir: string = defaultOutboxDir(), now: () => Date
       await appendJsonLine(suppressionsPath, record);
       return record;
     },
-    async recordLabel(replyId, label, change) {
-      const record: LabelRecord = { replyId, label, change, recordedAt: now().toISOString() };
+    async recordLabel(replyId, label, change, sessionId) {
+      const record: LabelRecord = {
+        replyId,
+        label,
+        change,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        recordedAt: now().toISOString(),
+      };
       await appendJsonLine(labelsPath, record);
       return record;
     },
-    async latestLabel(replyId) {
-      return (await readJsonLines<LabelRecord>(labelsPath)).filter((record) => record.replyId === replyId).at(-1) ?? null;
+    async latestLabel(replyId, sessionId) {
+      return (await labelsFor(replyId, sessionId)).at(-1) ?? null;
+    },
+    async countLabels(replyId, sessionId) {
+      return (await labelsFor(replyId, sessionId)).length;
     },
     async applyUpdate(replyId, change) {
       const last = (await readJsonLines<LeadUpdateRecord>(updatesPath)).filter((record) => record.id === replyId).at(-1);

@@ -16,6 +16,12 @@ export const POLICY = {
   maxResumeDays: { out_of_office: 90, not_now: 365 },
   /** Harbor's own domain. Addresses on it, or on a subdomain of it, are never a referral. */
   sellerDomain: "harbor.example",
+  /** At most this many referral tasks per reply; the rest are counted in a note. */
+  maxReferralTasks: 5,
+  /** label_reply calls per reply before code refuses more (a relabelling loop). The opt-out still happens first. */
+  maxLabelCallsPerReply: 6,
+  /** Longest CRM note this agent writes. */
+  maxCrmNoteChars: 4000,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -275,12 +281,14 @@ export function resumeDateFor(
  */
 export function planChange(label: Label, reply: Reply, lead: Lead, signals: ReplySignals = readSignals(reply)): LeadChange {
   const change: LeadChange = { leadEmail: lead.email, label, set: {}, resumeSource: null, tasks: [], notes: [] };
+  // A CRM contact can have no owner, or one who has left: the task still names who must act.
+  const owner = lead.ownerEmail.trim() || UNASSIGNED_OWNER;
 
   switch (label) {
     case "interested":
       change.set = { status: "engaged", sequenceState: "stopped", resumeOn: null };
       change.tasks.push(
-        `${lead.ownerEmail}: reply to ${lead.name} personally by ${nextBusinessDay(addDays(toDay(reply.receivedAt), 1))}.`,
+        `${owner}: reply to ${lead.name} personally by ${nextBusinessDay(addDays(toDay(reply.receivedAt), 1))}.`,
       );
       break;
     case "not_now":
@@ -305,11 +313,17 @@ export function planChange(label: Label, reply: Reply, lead: Lead, signals: Repl
     case "wrong_person":
       change.set = { status: "wrong_contact", sequenceState: "stopped", resumeOn: null };
       if (signals.referralEmails.length === 0) {
-        change.tasks.push(`${lead.ownerEmail}: find the right contact at ${lead.company}; the reply names none.`);
+        change.tasks.push(`${owner}: find the right contact at ${lead.company || "this company"}; the reply names none.`);
       }
-      for (const email of signals.referralEmails) {
+      // A body stuffed with addresses must not become a wall of tasks.
+      for (const email of signals.referralEmails.slice(0, POLICY.maxReferralTasks)) {
         change.tasks.push(
-          `${lead.ownerEmail}: check ${email} before any outreach. It was not added to a sequence.`,
+          `${owner}: check ${email} before any outreach. It was not added to a sequence.`,
+        );
+      }
+      if (signals.referralEmails.length > POLICY.maxReferralTasks) {
+        change.notes.push(
+          `The reply names ${signals.referralEmails.length} addresses; tasks were made for the first ${POLICY.maxReferralTasks} only.`,
         );
       }
       break;
@@ -330,8 +344,14 @@ export function planChange(label: Label, reply: Reply, lead: Lead, signals: Repl
       "This lead is on the do-not-contact list and stays there. Only a person can contact them, and only because they wrote in.",
     ];
   }
+  if (owner === UNASSIGNED_OWNER) {
+    change.notes.push("The lead has no active owner in the CRM. Assign one so the tasks reach a person.");
+  }
   return change;
 }
+
+/** Named in tasks when the lead has no active owner. */
+export const UNASSIGNED_OWNER = "Unassigned (no active owner)";
 
 const SUMMARY: Record<Label, string> = {
   interested: "status engaged, sequence stopped, a task for the owner to reply personally",
