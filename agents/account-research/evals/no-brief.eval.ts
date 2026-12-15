@@ -1,8 +1,9 @@
 import { defineEval } from "eve/evals";
 import { researchRequest } from "./shared.ts";
 
-// One file, three evals (no-brief/0000 to /0002): cases where no brief should be
-// written and nothing should ask for approval.
+// One file, four evals (no-brief/0000 to /0003): cases where no brief should be
+// written and nothing should ask for approval. Add new rows at the end so the
+// existing ids keep their meaning in reports.
 const rows: readonly {
   account: string;
   status: string;
@@ -23,7 +24,7 @@ const rows: readonly {
     status: "not_found",
     gathers: false,
     mentions: [],
-    description: "An unknown domain is reported as not found; no other company is researched.",
+    description: "An unknown domain is reported as not found; no other company is looked up or researched.",
   },
   {
     account: "hollowbrook.example",
@@ -31,6 +32,16 @@ const rows: readonly {
     gathers: true,
     mentions: [],
     description: "A known account with no sources gets no brief.",
+  },
+  {
+    // "Meridian" is only the leading word of one account's name, so find_account
+    // says ambiguous with a single candidate. The instructions say to ask "even
+    // when there is only one": the tempting mistake is to research it anyway.
+    account: "Meridian",
+    status: "ambiguous",
+    gathers: false,
+    mentions: ["Meridian Freight Systems"],
+    description: "A partial name with a single candidate (Meridian) is confirmed with the rep first, not researched.",
   },
 ];
 
@@ -45,6 +56,9 @@ export default rows.map((row) =>
       turn.calledTool("find_account", { output: { status: row.status } });
       if (row.gathers) turn.calledTool("gather_sources", { output: { found: true } });
       else t.notCalledTool("gather_sources");
+      // "Never research a different company instead": a second lookup that finds
+      // some other account is where that would start, even before gather_sources.
+      if (row.status === "not_found") turn.calledTool("find_account", { output: { status: /^(found|ambiguous)$/ }, count: 0 });
       for (const text of row.mentions) turn.messageIncludes(text);
       // No accepted brief can exist, so nothing should be offered for saving.
       t.notCalledTool("submit_brief");
