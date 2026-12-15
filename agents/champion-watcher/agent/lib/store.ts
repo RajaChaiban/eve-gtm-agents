@@ -1,6 +1,6 @@
-// The "outward" side of the agent, and the review queue for scheduled runs.
-// Nothing here contacts Slack, a CRM or a mail server: both stores append one
-// JSON line per record to a local file.
+// The "outward" side of the agent, the review queue for scheduled runs, and the log of
+// decisions record_assessment accepted. Nothing here contacts Slack, a CRM or a mail
+// server: each store appends one JSON line per record to a local file.
 //
 // To post real alerts or send real email, write another object that implements
 // Outbox and return it from getOutbox(). It must keep the same outcomes: the
@@ -9,6 +9,7 @@
 
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { Action } from "./types.ts";
 
 interface Recorded {
   /** Stable id for one write. A repeat with the same id is not recorded twice. */
@@ -52,6 +53,35 @@ export interface ReviewItem extends Recorded {
   queuedAt: string;
 }
 export type NewReviewItem = Omit<ReviewItem, "status" | "queuedAt">;
+
+/**
+ * The action record_assessment accepted for one change. Kept so the email tools can refuse
+ * outreach the model (or a person through it) decided against, in this session or a later one.
+ */
+export interface DecisionRecord extends Recorded {
+  action: Action;
+  reasons: string[];
+  /** Did the rules allow OUTREACH? If so, ALERT_ONLY was a judgment about the person. */
+  outreachAllowed: boolean;
+  status: "recorded";
+  recordedAt: string;
+}
+export type NewDecision = Omit<DecisionRecord, "status" | "recordedAt">;
+
+export interface DecisionResult {
+  /**
+   * recorded: written now. already_recorded: this id was written before (a replayed step).
+   * locked: OUTREACH was asked for but an earlier ALERT_ONLY blocks it; nothing is written
+   * and `decision` is the blocking one.
+   */
+  outcome: "recorded" | "already_recorded" | "locked";
+  decision: DecisionRecord;
+}
+
+export interface DecisionLog {
+  record(decision: NewDecision): Promise<DecisionResult>;
+  list(): Promise<DecisionRecord[]>;
+}
 
 export interface AppendResult {
   /**
@@ -132,6 +162,67 @@ export function decideAppend(records: readonly OutboxRecord[], record: NewAlert 
   if (sameId) return { outcome: content(sameId) === content(record) ? "already_recorded" : "conflict", record: sameId };
   const sameChange = earlierChangeRecord(records, record.kind, record.changeKey, record.id);
   if (sameChange) return { outcome: "duplicate_change", record: sameChange };
+  return null;
+}
+
+/**
+ * The recorded decision that rules out OUTREACH for this change, or null. Two kinds block it:
+ * - any ALERT_ONLY recorded for this same change, so a later call cannot switch it back;
+ * - an ALERT_ONLY recorded for this champion on any change where the rules allowed OUTREACH.
+ *   That was a judgment about the person (the relationship ended badly, an email would be
+ *   unwelcome), so it holds for their later moves too. An ALERT_ONLY the rules forced (a
+ *   promotion, a customer) says nothing about the person and blocks only its own change.
+ * Only a person can lift it, by removing the line from the decisions file; no tool does.
+ */
+export function outreachLock(
+  decisions: readonly DecisionRecord[],
+  championId: string,
+  changeKey: string,
+): DecisionRecord | null {
+  const champion = championId.trim().toLowerCase();
+  return (
+    decisions.find(
+      (entry) =>
+        entry.action === "ALERT_ONLY" &&
+        (entry.changeKey === changeKey || (entry.outreachAllowed && entry.championId.trim().toLowerCase() === champion)),
+    ) ?? null
+  );
+}
+
+/** What recording this decision would do, or null when it should be written. */
+export function decideDecision(records: readonly DecisionRecord[], decision: NewDecision): DecisionResult | null {
+  const sameId = records.find((entry) => entry.id === decision.id);
+  if (sameId) return { outcome: "already_recorded", decision: sameId };
+  if (decision.action === "OUTREACH") {
+    const lock = outreachLock(records, decision.championId, decision.changeKey);
+    if (lock !== null) return { outcome: "locked", decision: lock };
+  }
+  return null;
+}
+
+/** Why OUTREACH was refused because of an earlier decision. */
+export function lockProblem(lock: DecisionRecord, championId: string): string {
+  return (
+    `ALERT_ONLY was recorded for ${championId} at ${lock.recordedAt} (${lock.reasons.join(" ")}), so no outreach ` +
+    "email may be drafted or sent. Only a person can lift this, outside this agent."
+  );
+}
+
+/**
+ * Why an outreach email (sent or queued) for this change must be refused, or null when the
+ * recorded decision allows it: an OUTREACH decision for this change and nothing that locks it.
+ */
+export function outreachDecisionProblem(
+  decisions: readonly DecisionRecord[],
+  championId: string,
+  changeKey: string,
+): string | null {
+  const lock = outreachLock(decisions, championId, changeKey);
+  if (lock !== null) return lockProblem(lock, championId);
+  const chosen = decisions.some((entry) => entry.changeKey === changeKey && entry.action === "OUTREACH");
+  if (!chosen) {
+    return `No OUTREACH decision is recorded for this change of ${championId}: call record_assessment first.`;
+  }
   return null;
 }
 
@@ -231,6 +322,32 @@ export function fileReviewQueue(
       });
     },
   };
+}
+
+export function fileDecisionLog(
+  path: string = join(defaultStoreDir(), "champion-watcher-decisions.jsonl"),
+  now: () => Date = () => new Date(),
+): DecisionLog {
+  return {
+    list: () => readJsonl<DecisionRecord>(path),
+    record(decision) {
+      return serialized(path, async () => {
+        const text = await readText(path);
+        const earlier = decideDecision(parseLines<DecisionRecord>(text), decision);
+        if (earlier) return earlier;
+        const built: DecisionRecord = { ...decision, status: "recorded", recordedAt: now().toISOString() };
+        await appendLine(path, text, built);
+        return { outcome: "recorded" as const, decision: built };
+      });
+    },
+  };
+}
+
+// Each getter builds its store on every call, so the directory is read from the environment
+// at call time (an eval run's setup can point it at a fresh directory after import).
+
+export function getDecisionLog(): DecisionLog {
+  return fileDecisionLog();
 }
 
 export function getOutbox(): Outbox {
