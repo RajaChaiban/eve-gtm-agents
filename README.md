@@ -504,4 +504,4 @@ As of 14 December 2026, with eve 1.10.0 and Node 26.
 
 ## License
 
-Not yet chosen.
+[MIT](LICENSE)
