@@ -1,8 +1,10 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { leadFormSchema } from "../lib/schemas.ts";
+import { checkLead } from "../lib/lead-check.ts";
+import { TEXT_LIMITS } from "../lib/limits.ts";
 import { getLeadDataProvider } from "../lib/providers.ts";
-import { evaluateRules, leadId, NEXT_STEP, validateDecision } from "../lib/rules.ts";
+import { CRM_LOG_STEP, leadId, NEXT_STEP, validateDecision } from "../lib/rules.ts";
 import { CATEGORIES } from "../lib/types.ts";
 
 export default defineTool({
@@ -17,15 +19,16 @@ export default defineTool({
     leadId: z.string().min(1).describe("The leadId that enrich_lead returned."),
     lead: leadFormSchema.describe("The same form fields you gave enrich_lead, unchanged."),
     reasons: z
-      .array(z.string().min(1))
+      .array(z.string().min(1).max(TEXT_LIMITS.reason))
       .min(1)
       .max(5)
       .describe("One short sentence each. Cite a rule result, a research note, or the lead's own words."),
     category: z.enum(CATEGORIES).describe("Decide this last, from the reasons above."),
   }),
   async execute({ leadId: id, lead, reasons, category }) {
-    const enrichment = await getLeadDataProvider().enrichLead(lead.email);
-    const rules = evaluateRules(lead, enrichment);
+    const provider = getLeadDataProvider();
+    // Fails closed: when the lead data cannot be loaded, only FOLLOW_UP is allowed.
+    const { rules } = await checkLead(provider, lead);
     // The rules must run on the form enrich_lead saw, not on a retyped one
     // (a blank message filled in later would otherwise unblock QUALIFIED).
     if (leadId(lead) !== id) {
@@ -45,6 +48,8 @@ export default defineTool({
         allowedCategories: rules.allowedCategories,
       };
     }
-    return { accepted: true as const, leadId: id, category, reasons, nextStep: NEXT_STEP[category] };
+    // With a real CRM connected the decision is also logged there, through log_to_crm and a person.
+    const nextStep = provider.crm !== null ? `${NEXT_STEP[category]} ${CRM_LOG_STEP}` : NEXT_STEP[category];
+    return { accepted: true as const, leadId: id, category, reasons, nextStep };
   },
 });

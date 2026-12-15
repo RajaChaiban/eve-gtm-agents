@@ -4,6 +4,8 @@ import {
   addDays,
   checkDraft,
   checkEligibility,
+  checkStyle,
+  firstName,
   countFollowUpsSent,
   findPlaceholders,
   findRepeatedSentences,
@@ -584,11 +586,17 @@ describe("checkDraft", () => {
     subject: "Re: Your 40-minute deploys",
     body: "Hi Priya,\n\nOne thing I left out: each pull request gets its own live URL.\n\nThe Harbor team",
   };
+  const context = { leadName: lead.name, isFinalFollowUp: false };
+  // The limit and claim tests below replace the whole body, so they leave out the
+  // opener and sign-off codes; checkStyle has its own tests.
+  const styleCodes = new Set(["OPENER", "FILLER_OPENER", "SIGN_OFF", "FINAL_ASKS", "FINAL_NOT_LAST", "FINAL_GUILT"]);
   const problemCodes = (draft: { subject: string; body: string }) =>
-    checkDraft(draft, touches).problems.map((problem) => problem.code);
+    checkDraft(draft, touches, context)
+      .problems.map((problem) => problem.code)
+      .filter((code) => !styleCodes.has(code));
 
   it("accepts a short, new, honest draft and reports its word count", () => {
-    const result = checkDraft(good, touches);
+    const result = checkDraft(good, touches, context);
     assert.equal(result.ok, true);
     assert.deepEqual(result.problems, []);
     assert.equal(result.wordCount, wordCount(good.body));
@@ -637,8 +645,8 @@ describe("checkDraft", () => {
 
   it("accepts a mention of a call that is on record", () => {
     const withCall = [...touches, touch("call_held", "2026-03-11")];
-    const draft = { ...good, body: `${good.body}\nThanks for the call last week.` };
-    assert.equal(checkDraft(draft, withCall).ok, true);
+    const draft = { ...good, body: good.body.replace("\n\nThe Harbor team", "\nThanks for the call last week.\n\nThe Harbor team") };
+    assert.equal(checkDraft(draft, withCall, context).ok, true);
   });
 
   it("rejects a copied sentence and an unfilled placeholder", () => {
@@ -649,12 +657,98 @@ describe("checkDraft", () => {
   });
 
   it("reports every problem at once", () => {
-    const result = checkDraft({ subject: "", body: "" }, touches);
+    const result = checkDraft({ subject: "", body: "" }, touches, context);
     assert.equal(result.ok, false);
     assert.equal(result.wordCount, 0);
     assert.deepEqual(
       result.problems.map((problem) => problem.code),
       ["NO_SUBJECT", "EMPTY_BODY"],
     );
+  });
+
+  it("applies the opener, sign-off and final-note rules as well", () => {
+    const codes = (body: string, isFinalFollowUp = false) =>
+      checkDraft({ ...good, body }, touches, { leadName: lead.name, isFinalFollowUp }).problems.map((p) => p.code);
+    assert.deepEqual(codes("Hello,\n\nOne thing I left out: each pull request gets its own live URL.\n\nSam"), [
+      "OPENER",
+      "SIGN_OFF",
+    ]);
+    assert.deepEqual(codes(good.body, true), ["FINAL_NOT_LAST"]);
+  });
+});
+
+describe("checkStyle", () => {
+  const priya = { leadName: "Priya Raman", isFinalFollowUp: false };
+  const final = { leadName: "Priya Raman", isFinalFollowUp: true };
+  const codes = (body: string, context = priya) => checkStyle(body, context).map((problem) => problem.code);
+  const middle = "One thing I left out: each pull request gets its own live URL.";
+
+  it("takes the first word of the lead's name", () => {
+    assert.equal(firstName("Priya Raman"), "Priya");
+    assert.equal(firstName("  Zoë  "), "Zoë");
+    assert.equal(firstName(""), "");
+  });
+
+  it("accepts a greeting by first name and the team sign-off", () => {
+    for (const body of [
+      `Hi Priya,\n\n${middle}\n\nThe Harbor team`,
+      `Priya,\n${middle}\nThe Harbor team.`,
+      `Hello priya -\n\n${middle}\n\nthe harbor team\n`,
+      `\u200bHi Priya,\n\n${middle}\n\nThe Harbor\u200b team`,
+    ]) {
+      assert.deepEqual(codes(body), [], body);
+    }
+  });
+
+  it("requires the first name on the first line, as a whole word", () => {
+    assert.deepEqual(codes(`Hi there,\n\n${middle}\n\nThe Harbor team`), ["OPENER"]);
+    assert.deepEqual(codes(`Hi,\n\nPriya, ${middle}\n\nThe Harbor team`), ["OPENER"]);
+    assert.deepEqual(codes(`Hi Priyanka,\n\n${middle}\n\nThe Harbor team`), ["OPENER"]);
+    assert.match(checkStyle(`Hey,\n${middle}\nThe Harbor team`, priya)[0]!.message, /Hi Priya,/);
+  });
+
+  it('requires "Hi there" when the record has no name', () => {
+    const nameless = { leadName: " ", isFinalFollowUp: false };
+    assert.deepEqual(codes(`Hi there,\n\n${middle}\n\nThe Harbor team`, nameless), []);
+    assert.deepEqual(codes(`Hi Priya,\n\n${middle}\n\nThe Harbor team`, nameless), ["OPENER"]);
+    assert.match(checkStyle(`Hello,\n${middle}\nThe Harbor team`, nameless)[0]!.message, /Hi there/);
+  });
+
+  it("rejects the filler openers anywhere in the body", () => {
+    for (const filler of ["Just checking in on this.", "Bumping this to the top of your inbox.", "Circling back on deploys."]) {
+      assert.deepEqual(codes(`Hi Priya,\n\n${filler} ${middle}\n\nThe Harbor team`), ["FILLER_OPENER"], filler);
+    }
+  });
+
+  it('requires a last line that is only "The Harbor team"', () => {
+    for (const ending of ["Best,\nSam", "The Harbor team, Sam", "Sam from The Harbor team", "Cheers"]) {
+      assert.deepEqual(codes(`Hi Priya,\n\n${middle}\n\n${ending}`), ["SIGN_OFF"], ending);
+    }
+    assert.deepEqual(codes(`Hi Priya, ${middle} The Harbor team`), ["SIGN_OFF"]);
+    assert.deepEqual(codes("The Harbor team"), ["OPENER", "SIGN_OFF"]);
+  });
+
+  it("says nothing about an empty body, which checkDraft reports as EMPTY_BODY", () => {
+    assert.deepEqual(codes(" \n "), []);
+  });
+
+  it("asks a final follow-up to say it is the last note, ask nothing and carry no guilt", () => {
+    const ok = "Hi Priya,\n\nThis is my last note on deploys. If it comes back up, the door is open.\n\nThe Harbor team";
+    assert.deepEqual(codes(ok, final), []);
+    assert.deepEqual(codes(ok.replace("last", "only"), final), ["FINAL_NOT_LAST"]);
+    assert.deepEqual(codes(ok.replace("open.", "open. Would that work\uff1f"), final), ["FINAL_ASKS"]);
+    assert.deepEqual(codes(ok.replace("open.", "open?"), final), ["FINAL_ASKS"]);
+    for (const guilt of [
+      "I have tried several times to reach you.",
+      "We've tried three times now.",
+      "I haven't heard back from you.",
+      "You never replied to my emails.",
+    ]) {
+      assert.deepEqual(codes(ok.replace("If it comes", `${guilt} If it comes`), final), ["FINAL_GUILT"], guilt);
+    }
+  });
+
+  it("allows a question and no 'last' before the final follow-up", () => {
+    assert.deepEqual(codes(`Hi Priya,\n\n${middle} Would a preview link help?\n\nThe Harbor team`), []);
   });
 });

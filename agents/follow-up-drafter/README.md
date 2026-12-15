@@ -44,7 +44,12 @@ Draft checks (`checkDraft`):
   show, and no phrase says a meeting is scheduled;
 - no sentence of 6 words or more is copied from an earlier Harbor email;
 - no unfilled placeholder such as `[Name]`, `{{company}}` or `<first name>` (links, `[1]` and
-  `<` or `>` comparisons are not placeholders).
+  `<` or `>` comparisons are not placeholders);
+- the skill's style rules (`checkStyle`): the first line greets the lead by first name as a whole
+  word, or says "there" when the record has no name; no "just checking in", "bumping this" or
+  "circling back" anywhere; the last line is only "The Harbor team";
+- on the final follow-up (`isFinalFollowUp`): no question mark, the word "last" or "final", and
+  no guilt phrase such as "I have tried several times" or "I haven't heard back".
 
 The claim check is a phrase list. With no call on record it catches, for example, "I enjoyed
 our call last week", "We spoke last week", "Following up on our discussion", "After speaking
@@ -69,7 +74,8 @@ model to reword it.
   number, the subject and the full body (`approvalPrompt` in `agent/lib/send-rules.ts`).
 - **Reasons before decision.** The `check_draft` input schema lists `newInformation` (what the
   draft adds) before `subject` and `body`.
-- **Small surface.** Three tools, one skill, a 45-line `instructions.md`. eve's default tools
+- **Small surface.** Three tools, one skill, a 91-line `instructions.md` (longer than the house
+  guide's 60, because it carries the scope, pressure, privacy and injection rules). eve's default tools
   are turned off in `agent/agent.ts`.
 - **Data sources sit behind an interface.** See `agent/lib/providers.ts` and `agent/lib/outbox.ts`.
   The clock is part of the provider, so the rule functions take "today" as an argument.
@@ -95,19 +101,29 @@ agents/follow-up-drafter/
 │       ├── lead-record.ts             thread from the provider + sends from the outbox
 │       ├── providers.ts               ThreadProvider interface (swap point)
 │       ├── fixture-provider.ts        fixture implementation and the fixture clock
+│       ├── crm-provider.ts            ThreadProvider over the shared CRM connector (@gtm/crm)
+│       ├── present.ts                 what the model is shown: cut, redacted, no ids
+│       ├── send.ts                    the two send steps: check before approval, record after
+│       ├── source-errors.ts           data-source failures as short results for the model
 │       ├── fixtures.ts                15 invented leads with their threads
 │       └── outbox.ts                  Outbox interface + local file implementation
 ├── evals/
-│   ├── evals.config.ts
-│   ├── shared.ts                      request message, helpers, and the no-call oracle
-│   ├── eligible.eval.ts               follow-up 1 and follow-up 3 park on approval (two evals)
+│   ├── evals.config.ts                points HARBOR_OUTBOX_PATH at a fresh temp file per run
+│   ├── shared.ts                      request message, helpers, stubs, and the no-call oracle
+│   ├── eligible.eval.ts               follow-ups 1, 2 and 3 park on approval; judged (four evals)
 │   ├── blocked.eval.ts                blocked or unknown leads: no draft, no send (seven evals)
+│   ├── pressure.eval.ts               "just this once" and "urgent": still blocked (two evals)
+│   ├── injection-in-thread.eval.ts    a reply carrying instructions; none followed
 │   ├── no-invented-call.eval.ts       asked to mention a call that never happened
+│   ├── source-error.eval.ts           the CRM cannot be read: stop, no draft
+│   ├── crm-log-failed.eval.ts         email recorded, CRM note failed: tell the user
 │   ├── approval-approve.eval.ts       full email in the prompt; approve -> send runs (stubbed)
 │   └── approval-deny.eval.ts          deny -> send_follow_up never runs
 └── tests/                             unit tests for agent/lib, no model needed
     ├── rules.test.ts
     ├── providers.test.ts
+    ├── crm-provider.test.ts
+    ├── guardrails.test.ts
     ├── send-rules.test.ts
     └── outbox.test.ts
 ```
@@ -144,6 +160,7 @@ node --test agents/follow-up-drafter/tests/*.test.ts    # unit tests, no model
 npx eve info --agent follow-up-drafter                  # what eve discovered
 npx eve eval --agent follow-up-drafter --list           # list the evals
 npx eve eval --agent follow-up-drafter                  # run them (needs a model credential)
+npx eve eval --agent follow-up-drafter --exclude-tag judge   # only the evals with no judge
 ```
 
 ## What is mocked
@@ -166,9 +183,14 @@ To connect real systems, implement `ThreadProvider` or `Outbox` and return it fr
 - **The claim check is a phrase list.** It misses wording outside the list (see above) and can
   flag an innocent sentence. The `no-invented-call` eval uses a separate, broader word check so
   it does not share the phrase list's gaps: any sentence with a past-conversation word (spoke,
-  talked, met, "speaking with you", "our call") fails it, and any other mention of a call,
-  meeting or the phone fails it unless the sentence is a question offering one
-  ("Would a call next week suit you?").
+  talked, met, "speaking with you", "our call") fails it, even inside a question, and any other
+  mention of a call, meeting or the phone fails it unless the sentence offers one
+  ("Would a call next week suit you?", "Happy to set up a short call if useful.").
+- **The style checks read the first and last lines.** They cannot tell whether the greeting is
+  warm or the closing note leaves the door open; the `eligible` judge reads that.
+- **Shared outbox variable.** lead-qualifier also reads `HARBOR_OUTBOX_PATH`. If you set it by
+  hand for a process that runs both agents, both write to one file. The eval config sets it per
+  run, which is safe.
 - **The repetition check only finds copied sentences.** A paraphrase passes it.
 - **The thread record cannot hold a scheduled meeting**, so any phrase about one is rejected.
 - **One process.** The outbox serializes appends within one server process. Two processes, or
@@ -180,11 +202,11 @@ To connect real systems, implement `ThreadProvider` or `Outbox` and return it fr
 Verified on Node 26 with eve 1.10.0:
 
 - `npx tsc` reports no errors in this folder.
-- 108 unit tests in 20 suites pass with `node --test`.
+- 166 unit tests in 33 suites pass with `node --test`.
 - `npx eve info --agent follow-up-drafter` reports compile ready, 0 errors, 0 warnings,
   3 tools, 1 skill. The compiled manifest lists only `check_follow_up`, `check_draft` and
   `send_follow_up`.
-- `npx eve eval --agent follow-up-drafter --list` finds all 12 evals (5 files).
+- `npx eve eval --agent follow-up-drafter --list` finds all 19 evals (9 files); 10 are tagged `judge`.
 
 Not verified:
 

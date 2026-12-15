@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { type DealDataProvider, getDealDataProvider } from "./providers.ts";
 import { validateCrmUpdate } from "./rules.ts";
+import { type SessionLedger, updateNeedsFinding } from "./session.ts";
 import { evidenceSchema, opportunityIdSchema } from "./schemas.ts";
 import { type CrmLossReason, type Deal, LOSS_REASONS } from "./types.ts";
 
@@ -42,15 +43,21 @@ export async function checkCrmUpdateRequest(
 
 /**
  * The approval policy's decision before a person is asked: the reason to deny
- * the call, or null to ask a person. Input eve gives the policy that does not
- * parse is not denied here; it goes to a person and execute checks it again.
+ * the call, or null to ask a person. The session must hold an accepted finding
+ * for the deal with the same reason (see session.ts), and the request must pass
+ * every rule. Input eve gives the policy that does not parse, or a ledger eve
+ * could not give the policy (null), is not denied here; it goes to a person and
+ * execute checks it again.
  */
 export async function preApprovalDenial(
   toolInput: unknown,
+  ledger: SessionLedger | null,
   provider: DealDataProvider = getDealDataProvider(),
 ): Promise<string | null> {
   const input = crmUpdateInputSchema.safeParse(toolInput);
   if (!input.success) return null;
+  const noFinding = ledger === null ? null : updateNeedsFinding(ledger, input.data.opportunityId, input.data.newReason);
+  if (noFinding !== null) return `Refused by code, not by a person. ${noFinding}`;
   const check = await checkCrmUpdateRequest(input.data, provider);
   if (check.ok) return null;
   return `Refused by code, not by a person. ${check.problems.join(" ")}`;

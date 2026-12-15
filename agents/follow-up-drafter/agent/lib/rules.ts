@@ -18,6 +18,14 @@ export const LIMITS = {
   maxSubjectChars: 80,
   /** A sentence this long or longer may not be copied from an earlier email. */
   minCopiedSentenceWords: 6,
+  /** Thread entries read from a CRM per lead. A full page means older history may be missing. */
+  maxThreadEntries: 100,
+  /** Characters of each email or note shown to the model. Checks always use the full text. */
+  maxShownTextChars: 1500,
+  /** Follow-ups one session may record, so a runaway loop cannot mail a whole list. */
+  maxSendsPerSession: 10,
+  /** Longest email address accepted by the tools (RFC 5321 path limit). */
+  maxEmailChars: 254,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -59,19 +67,27 @@ export function addDays(date: string, days: number): string | null {
 // ---------------------------------------------------------------------------
 
 const LEAD_ENGAGEMENT: readonly TouchKind[] = ["email_received", "call_held", "meeting_held"];
+/** Logged calls and meetings whose outcome the record does not give. */
+const UNKNOWN_OUTCOME: readonly TouchKind[] = ["call_logged", "meeting_logged"];
 
 /** True when the lead took part: they wrote back, or a call or meeting was held. */
 export function isLeadEngagement(kind: TouchKind): boolean {
   return LEAD_ENGAGEMENT.includes(kind);
 }
 
+/** True when the lead took part or may have: a definite engagement, or a logged call or meeting. */
+export function mayBeLeadEngagement(kind: TouchKind): boolean {
+  return LEAD_ENGAGEMENT.includes(kind) || UNKNOWN_OUTCOME.includes(kind);
+}
+
 /**
  * Oldest first, and the same result for any input order. On a shared day Harbor's
- * touches come before the lead's, then kind and id decide. Bad dates go last.
+ * touches come before the lead's (and before logged calls or meetings), then kind and id
+ * decide. Bad dates go last.
  */
 export function sortTouches(touches: readonly Touch[]): Touch[] {
   const day = (touch: Touch) => parseDay(touch.date) ?? Number.POSITIVE_INFINITY;
-  const rank = (touch: Touch) => (isLeadEngagement(touch.kind) ? 1 : 0);
+  const rank = (touch: Touch) => (mayBeLeadEngagement(touch.kind) ? 1 : 0);
   return [...touches].sort((a, b) => {
     const dayA = day(a);
     const dayB = day(b);
@@ -93,12 +109,22 @@ export function lastEngagement(touches: readonly Touch[]): Touch | null {
   );
 }
 
+/** The most recent touch that is or may be an engagement (logged calls and meetings included). */
+export function lastPossibleEngagement(touches: readonly Touch[]): Touch | null {
+  return (
+    sortTouches(touches)
+      .filter((touch) => mayBeLeadEngagement(touch.kind))
+      .at(-1) ?? null
+  );
+}
+
 /**
  * The lead's last engagement, when Harbor has not emailed them on a later day; otherwise null.
  * A voicemail is not an answer, and an email on the same day does not count as one.
+ * A logged call or meeting counts here, because it may have been a conversation.
  */
 export function unansweredEngagement(touches: readonly Touch[]): Touch | null {
-  const engagement = lastEngagement(touches);
+  const engagement = lastPossibleEngagement(touches);
   if (engagement === null) return null;
   const engagedOn = parseDay(engagement.date) ?? Number.POSITIVE_INFINITY;
   const answered = touches.some(
@@ -112,6 +138,8 @@ export function unansweredEngagement(touches: readonly Touch[]): Touch | null {
  * The stretch starts with the lead's last engagement (or at the start of the thread).
  * The first email in it is the one being followed up; every later email is a follow-up.
  * An email on the day of the engagement is counted, because it may have come after it.
+ * Only a definite engagement starts a new stretch: a logged call or meeting that may have
+ * been a voicemail or a no-show does not reset the count.
  */
 export function countFollowUpsSent(touches: readonly Touch[]): number {
   const engagement = lastEngagement(touches);
@@ -190,6 +218,16 @@ export function checkEligibility(thread: LeadThread, today: string): Eligibility
         `Known kinds: ${TOUCH_KINDS.join(", ")}.`,
     });
   }
+  // A cut-off history is read only when the lead's last definite engagement is inside it:
+  // then the current silent stretch, and so the follow-up count, is fully in view.
+  if (thread.incomplete === true && badDates.length === 0 && badKinds.length === 0 && lastEngagement(thread.touches) === null) {
+    blockers.push({
+      code: "BAD_RECORD",
+      message:
+        `The thread has more than ${LIMITS.maxThreadEntries} entries and the older ones were not read, ` +
+        "so the number of follow-ups already sent is not known. A person should check the record.",
+    });
+  }
   if (blockers.some((blocker) => blocker.code === "BAD_RECORD")) {
     return {
       eligible: false,
@@ -218,11 +256,15 @@ export function checkEligibility(thread: LeadThread, today: string): Eligibility
   }
   if (unanswered !== null) {
     const sameDay = sorted.some((touch) => touch.kind === "email_sent" && touch.date.trim() === unanswered.date.trim());
+    const logged = !isLeadEngagement(unanswered.kind);
     blockers.push({
       code: "LEAD_REPLIED",
       message:
-        `The lead engaged (${unanswered.kind} on ${unanswered.date}) and Harbor has not emailed them on a later day. ` +
-        "A person should answer; this is not a silent lead." +
+        (logged
+          ? `A ${unanswered.kind === "call_logged" ? "call" : "meeting"} is logged on ${unanswered.date} and the record does not say whether the lead took part. ` +
+            "Harbor has not emailed them on a later day, so a person should check what happened and answer."
+          : `The lead engaged (${unanswered.kind} on ${unanswered.date}) and Harbor has not emailed them on a later day. ` +
+            "A person should answer; this is not a silent lead.") +
         (sameDay
           ? " Harbor's email on the same day does not count: the record has dates only, so it cannot show which came first."
           : ""),
@@ -325,8 +367,11 @@ const CLAIM_PATTERNS: readonly { needs: ClaimNeeds; pattern: RegExp }[] = [
     "\\b(?:after|since|when|from)\\s+(?:speaking|talking|chatting|meeting)\\s+(?:with\\s+|to\\s+)?you\\b",
     // "thanks for chatting with me", "thanks for hopping on a call"
     "\\bthank(?:s| you)(?:\\s+again)?\\s+for\\s+(?:chatting|speaking|talking|meeting|hopping\\s+on|jumping\\s+on|catching\\s+up)\\b",
-    // "great connecting last week", "good catching up"
-    "\\b(?:great|good|nice|lovely|glad|enjoyed)\\s+(?:to\\s+)?(?:connecting|connect|catching\\s+up|catch\\s+up)\\b",
+    // "great connecting last week", "good catching up"; not an introduction ("glad to connect
+    // you with our platform lead") and not an offer ("I'd be glad to connect next week")
+    "(?<!\\b(?:would|will|could|i['’]d|we['’]d|i['’]ll|we['’]ll)\\s+(?:also\\s+)?be\\s+)" +
+      "\\b(?:great|good|nice|lovely|glad|enjoyed)\\s+(?:to\\s+)?(?:connecting|connect|catching\\s+up|catch\\s+up)\\b" +
+      "(?!\\s+(?:you|them|him|her|your\\s+team)\\s+(?:with|to)\\b)",
     // "since we connected on Monday"; not "we connected your repository"
     "\\bwe\\s+(?:last\\s+|recently\\s+|just\\s+|first\\s+)?(?:connected|caught\\s+up)\\b(?!\\s+(?:your|the|it|its|a|an|this|that)\\b)",
     // "glad we got to talk"
@@ -381,7 +426,8 @@ function claimSupported(needs: ClaimNeeds, touches: readonly Touch[]): boolean {
     case "voicemail":
       return has("voicemail_left");
     case "phone_attempt":
-      return has("voicemail_left", "call_held");
+      // A logged call proves a call was made, not that anyone answered.
+      return has("voicemail_left", "call_held", "call_logged");
     case "scheduled_meeting":
       return false;
   }
@@ -447,7 +493,13 @@ export type DraftProblemCode =
   | "BODY_TOO_LONG"
   | "UNSUPPORTED_CLAIM"
   | "REPEATED_SENTENCE"
-  | "PLACEHOLDER";
+  | "PLACEHOLDER"
+  | "OPENER"
+  | "FILLER_OPENER"
+  | "SIGN_OFF"
+  | "FINAL_ASKS"
+  | "FINAL_NOT_LAST"
+  | "FINAL_GUILT";
 
 export interface DraftProblem {
   code: DraftProblemCode;
@@ -462,8 +514,102 @@ export interface DraftCheck {
   problems: DraftProblem[];
 }
 
-/** Check a draft against the limits and against what the thread record can support. */
-export function checkDraft(draft: Draft, touches: readonly Touch[]): DraftCheck {
+/** What the style rules need to know about this follow-up. */
+export interface DraftContext {
+  /** The lead's name as the record has it. Empty when the record has none. */
+  leadName: string;
+  /** True for the last follow-up the rules allow (checkEligibility's isFinalFollowUp). */
+  isFinalFollowUp: boolean;
+}
+
+/** The only sign-off a draft may end with. */
+export const SIGN_OFF = "The Harbor team";
+
+/** Openers that add nothing. Rejected anywhere in the body. */
+const FILLER = /\b(?:just\s+checking\s+in|bumping\s+this|circling\s+back)\b/i;
+
+/** Pressure a final note must not apply ("I have tried several times"). */
+const GUILT =
+  /\b(?:(?:i|we)(?:['’]ve|\s+have)\s+tried\s+(?:\w+\s+){0,2}times|tried\s+(?:several|a\s+few|many|multiple|three|a\s+number\s+of)\s+times|(?:haven['’]t|have\s+not|never)\s+heard\s+back|no\s+response\s+from\s+you|you\s+(?:haven['’]t|have\s+not|never)\s+(?:replied|responded|answered|got\s+back))\b/i;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The first word of the lead's name, or "" when the record has no name. */
+export function firstName(name: string): string {
+  return name.trim().split(/\s+/)[0] ?? "";
+}
+
+/** True when `word` stands as a whole word in `text`, in any case. */
+function hasWord(text: string, word: string): boolean {
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(word)}(?![\\p{L}\\p{N}])`, "iu").test(text);
+}
+
+/** The sign-off line, with or without a trailing full stop. */
+const SIGN_OFF_LINE = /^the harbor team\.?$/i;
+
+/**
+ * The skill's opener, sign-off and final-note rules. Lines are read after
+ * invisible characters are removed; blank lines are ignored.
+ * - The first line greets the lead by first name, or says "there" ("Hi there")
+ *   when the record has no name. No "just checking in", "bumping this" or "circling back".
+ * - The last line is exactly "The Harbor team" (a trailing full stop is allowed).
+ * - The final follow-up says it is the last (or final) note, asks no question and
+ *   does not reproach the lead for not answering.
+ */
+export function checkStyle(body: string, context: DraftContext): DraftProblem[] {
+  const text = body.replace(INVISIBLE, "");
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (lines.length === 0) return [];
+  const problems: DraftProblem[] = [];
+  const first = firstName(context.leadName);
+  const greeting = lines[0]!;
+  if (first !== "" ? !hasWord(greeting, first) : !hasWord(greeting, "there")) {
+    problems.push({
+      code: "OPENER",
+      message:
+        first !== ""
+          ? `Open with the lead's first name on the first line, for example "Hi ${first},".`
+          : `The record has no name for the lead, so open with "Hi there,".`,
+    });
+  }
+  const filler = FILLER.exec(text);
+  if (filler !== null) {
+    problems.push({ code: "FILLER_OPENER", message: `Remove "${filler[0]}": say the new point instead.` });
+  }
+  if (lines.length < 2 || !SIGN_OFF_LINE.test(lines.at(-1)!)) {
+    problems.push({
+      code: "SIGN_OFF",
+      message: `End with a line that says only "${SIGN_OFF}". Do not sign as a named person.`,
+    });
+  }
+  if (context.isFinalFollowUp) {
+    if (/[?？]/.test(text)) {
+      problems.push({ code: "FINAL_ASKS", message: "This is the final follow-up: ask nothing, so no question mark." });
+    }
+    if (!/\b(?:last|final)\b/i.test(text)) {
+      problems.push({
+        code: "FINAL_NOT_LAST",
+        message: 'This is the final follow-up: say plainly that it is the last note (use the word "last" or "final").',
+      });
+    }
+    const guilt = GUILT.exec(text);
+    if (guilt !== null) {
+      problems.push({ code: "FINAL_GUILT", message: `Remove "${guilt[0]}": leave the door open without guilt.` });
+    }
+  }
+  return problems;
+}
+
+/**
+ * Check a draft against the limits, against what the thread record can support,
+ * and against the skill's opener, sign-off and final-note rules (checkStyle).
+ */
+export function checkDraft(draft: Draft, touches: readonly Touch[], context: DraftContext): DraftCheck {
   const subject = draft.subject.trim();
   const body = draft.body.trim();
   const words = wordCount(body);
@@ -502,6 +648,7 @@ export function checkDraft(draft: Draft, touches: readonly Touch[]): DraftCheck 
   for (const placeholder of findPlaceholders(`${subject}\n${body}`)) {
     problems.push({ code: "PLACEHOLDER", message: `Fill in or remove the placeholder ${placeholder}.` });
   }
+  problems.push(...checkStyle(body, context));
 
   return { ok: problems.length === 0, draft: { subject, body }, wordCount: words, problems };
 }

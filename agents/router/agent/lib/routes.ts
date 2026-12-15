@@ -24,8 +24,8 @@ export const ROUTES: readonly Route[] = [
       "Qualifies one inbound contact-sales form submission (QUALIFIED, FOLLOW_UP, SUPPORT or NOT_SALES) and drafts the reply.",
     notFor: "Replies to outbound email (reply-triage) or research with no form submission (account-research).",
     examples: [
-      "New contact-sales form submission: Name: Priya Raman, Email: priya.raman@tallgrass.example, ...",
-      "Is this inbound lead worth a call? Form from jonas.eld@pixelpine.example: 'What does Harbor cost for a small studio?'",
+      "Contact-sales form came in. Name: Wren Atallah. Email: wren.atallah@quayside.example. Role: CTO. Message: 'We want preview links for every branch.'",
+      "Should I qualify this one? jonas.eld@pixelpine.example filled in the pricing form asking what a five-person studio would pay.",
     ],
     signals: ["contact-sales", "form submission", "inbound lead", "new lead", "qualify", "qualified", "demo request"],
     requires: ["lead_email"],
@@ -36,8 +36,8 @@ export const ROUTES: readonly Route[] = [
     handles: "Builds a research brief on one company: what it sells, size, stack, news and who to talk to.",
     notFor: "Scoring a form submission (lead-qualifier) or tracking a named champion (champion-watcher).",
     examples: [
-      "Research Kelpie Robotics (kelpierobotics.example) before my Thursday meeting with their CTO.",
-      "What do we know about Cobalt Freight's engineering team and hosting setup?",
+      "Pull together an account brief on Thistledown Media (thistledown.example): product, headcount and who leads engineering.",
+      "Give me background on Orrin Payments ahead of a first call next week, especially their tech stack.",
     ],
     signals: ["research", "brief on", "account brief", "background on", "what do we know", "meeting prep", "tech stack"],
     requires: [],
@@ -52,8 +52,8 @@ export const ROUTES: readonly Route[] = [
       "Writing the follow-up itself (follow-up-drafter), first-touch form submissions (lead-qualifier), " +
       "or a reply pasted without its Reply ID.",
     examples: [
-      "Triage reply rpl_002 from Northfield and update the lead.",
-      "Reply ID rpl_005 just came in. Label it and pause the sequence if they are away.",
+      "Can you triage rpl_009? I think the person has left the company.",
+      "What does rpl_007 mean for the sequence? Label it and propose the lead update.",
     ],
     signals: ["replied", "reply", "replies", "responded", "wrote back", "out of office", "unsubscribe", "wrong person", "triage"],
     requires: ["reply_id"],
@@ -66,8 +66,8 @@ export const ROUTES: readonly Route[] = [
     notFor:
       "Deciding what a reply means (reply-triage), grading a call (call-grader), or a lead named without an email address.",
     examples: [
-      "Draft a follow-up to marcus.lindqvist@northpier.example. He has gone quiet since our demo.",
-      "priya.raman@tallgrass.example has not answered in two weeks. Write a short nudge.",
+      "sofia.marchetti@lanternworks.example went silent after my pricing email. Is she due a follow-up?",
+      "Write a check in for devon.achebe@copperline.example; nothing back from him since early March.",
     ],
     signals: ["follow-up", "follow up", "draft", "drafted", "nudge", "gone quiet", "check in", "write an email"],
     requires: ["lead_email"],
@@ -78,8 +78,8 @@ export const ROUTES: readonly Route[] = [
     handles: "Answers questions about the open pipeline: coverage, totals by stage, stalled deals and forecast risk.",
     notFor: "Why one closed deal was lost (deal-postmortem) or fixing the records themselves (crm-hygiene).",
     examples: [
-      "How much pipeline coverage do we have for Q1, and which deals have stalled in negotiation?",
-      "Which deals in commit are at risk of slipping this quarter?",
+      "What are our open totals by stage right now, and is the forecast realistic?",
+      "Which late-stage opportunities look like they will miss quota for us this quarter?",
     ],
     signals: [
       "pipeline",
@@ -105,8 +105,8 @@ export const ROUTES: readonly Route[] = [
       "Open deals and forecasts (pipeline-analyst), deals we won (no agent reviews those), " +
       "or a deal named without its OPP id.",
     examples: [
-      "We lost Marlowe Health Tech (OPP-1003) last quarter. Write up why.",
-      "Postmortem on OPP-1005, Quillon Systems: was it really lost on price?",
+      "Do a loss review of OPP-1001 for Cinderpath Software. The CRM blames price; I am not sure.",
+      "Why did Halcyon Freight go elsewhere? It is OPP-1007, marked closed-lost.",
     ],
     signals: ["postmortem", "post-mortem", "closed lost", "closed-lost", "we lost", "loss review", "loss reason", "lost deal"],
     requires: ["opportunity_id"],
@@ -118,8 +118,8 @@ export const ROUTES: readonly Route[] = [
       "Finds problems in CRM records (duplicates, missing fields, stale close dates, deals with no owner) and proposes fixes.",
     notFor: "Reading the pipeline as it stands (pipeline-analyst).",
     examples: [
-      "I think we have duplicate accounts for Brightwell Analytics in the CRM, and half the contacts have no title.",
-      "Which open deals have a close date in the past?",
+      "Clean up the CRM: Juniper Row seems to exist twice and some opportunities have no owner.",
+      "List the records with missing fields so the team can fix them before the board pack.",
     ],
     signals: ["crm", "duplicate", "duplicates", "dedupe", "missing fields", "no title", "stale", "clean up", "close date", "merge"],
     requires: [],
@@ -130,8 +130,8 @@ export const ROUTES: readonly Route[] = [
     handles: "Tracks champions at customer and prospect accounts: job changes, departures and promotions, and what to do next.",
     notFor: "General company research (account-research).",
     examples: [
-      "Our champion at Cobalt Freight, Ines Moreau, just changed jobs. Which deals does that put at risk?",
-      "Have any of our champions moved to a new company this month?",
+      "Teodor Lisk, who pushed for us at Bellwether Freight, was promoted. Does that change our plan there?",
+      "Check whether any champion at our open accounts has a new role this quarter.",
     ],
     signals: ["champion", "champions", "changed jobs", "job change", "left the company", "new company", "new role", "promoted"],
     requires: [],
@@ -146,8 +146,8 @@ export const ROUTES: readonly Route[] = [
       "Writing the email after the call (follow-up-drafter), or a transcript pasted into the chat: " +
       "it grades only calls the call recorder stored.",
     examples: [
-      "Score CALL-1001 against the rubric and tell me what to coach on.",
-      "Grade my call with Saltmarsh Systems on 6 March.",
+      "How did CALL-1004 go? Give me a scorecard and two things to work on.",
+      "Grade the call I had with Okonjo & Vane on 11 March.",
     ],
     // No "transcript": a pasted transcript is not a stored call, so the word
     // must not point the keyword count at call-grader (clarify/0005).

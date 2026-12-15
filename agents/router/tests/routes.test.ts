@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
+import { z } from "zod";
+import { HELD_OUT_ROUTES } from "../evals/shared.ts";
+import { SAMPLE_REQUESTS } from "../agent/lib/fixtures.ts";
 import { INPUT_LABELS, ROUTES, findRoute, renderRoutingTable, routeDescription } from "../agent/lib/routes.ts";
-import { detectInputs, validateHandOff } from "../agent/lib/rules.ts";
+import { detectInputs, normalize, validateHandOff } from "../agent/lib/rules.ts";
 import { AGENT_NAMES, ROUTER_NAME } from "../agent/lib/types.ts";
 
 const routerDir = join(import.meta.dirname, "..");
@@ -88,6 +92,23 @@ describe("routing table rows", () => {
     }
   });
 
+  it("shares no run of six words with a sample request or a held-out eval row", () => {
+    // The examples are in the system prompt; the evals send the sample requests
+    // and held-out rows. Shared text would make the evals test recall of the prompt.
+    const words = (text: string) => normalize(text).replace(/[^\p{L}\p{N}@.\s-]/gu, " ").split(/\s+/).filter(Boolean);
+    const runs = (text: string) => {
+      const list = words(text);
+      return new Set(list.slice(0, Math.max(0, list.length - 5)).map((_, i) => list.slice(i, i + 6).join(" ")));
+    };
+    const evalTexts = [...SAMPLE_REQUESTS.map((r) => r.text), ...HELD_OUT_ROUTES.map((r) => r.text)];
+    const evalRuns = new Set(evalTexts.flatMap((text) => [...runs(text)]));
+    for (const route of ROUTES) {
+      for (const example of route.examples) {
+        for (const run of runs(example)) assert.ok(!evalRuns.has(run), `${route.agent} example shares "${run}"`);
+      }
+    }
+  });
+
   it("lets every example be handed to its own agent as written", () => {
     for (const route of ROUTES) {
       for (const example of route.examples) {
@@ -121,12 +142,58 @@ describe("routing table against the peers as built", () => {
     assert.ok(checked >= 5);
   });
 
+  // The input schema of the first tool a peer calls, loaded from the peer's own
+  // tool file, so the check follows the schema and not how its source is written.
+  async function peerInput(agent: string, tool: string): Promise<z.ZodObject> {
+    const url = pathToFileURL(join(agentsDir, agent, "agent", "tools", `${tool}.ts`)).href;
+    const loaded = (await import(url)) as { default: { inputSchema: unknown } };
+    assert.ok(loaded.default.inputSchema instanceof z.ZodObject, `${agent}/${tool} has no object input schema`);
+    return loaded.default.inputSchema;
+  }
+
+  // Each peer that requires an input, the tool field that takes it, and what the
+  // router's detectInputs finds for it in a message.
+  const contracts = [
+    { agent: "follow-up-drafter", tool: "check_follow_up", field: "email", found: (text: string) => detectInputs(text).leadEmails },
+    { agent: "deal-postmortem", tool: "get_deal", field: "opportunityId", found: (text: string) => detectInputs(text).opportunityIds },
+    { agent: "reply-triage", tool: "label_reply", field: "replyId", found: (text: string) => detectInputs(text).replyIds },
+    { agent: "call-grader", tool: "get_call", field: "callId", found: (text: string) => detectInputs(text).callIds },
+  ] as const;
+
+  for (const contract of contracts) {
+    it(`${contract.agent}: ${contract.tool} requires ${contract.field}, and accepts every value the router passes it`, async () => {
+      const schema = await peerInput(contract.agent, contract.tool);
+      const json = z.toJSONSchema(schema, { io: "input" }) as { required?: string[] };
+      assert.ok(json.required?.includes(contract.field), `${contract.tool} no longer requires ${contract.field}`);
+      const field = schema.shape[contract.field];
+      assert.ok(field !== undefined);
+      // Every value the router finds in a request it would hand to this peer:
+      // the row's examples, the sample requests and the held-out eval rows.
+      const texts = [
+        ...findRoute(contract.agent)!.examples,
+        ...SAMPLE_REQUESTS.filter((r) => r.expected.agent === contract.agent).map((r) => r.text),
+        ...HELD_OUT_ROUTES.filter((r) => r.agent === contract.agent).map((r) => r.text),
+      ];
+      let checked = 0;
+      for (const text of texts) {
+        for (const value of contract.found(text)) {
+          assert.ok(field.safeParse(value).success, `${contract.agent} would refuse ${contract.field} "${value}"`);
+          checked += 1;
+        }
+      }
+      assert.ok(checked >= 1, `no ${contract.field} value checked for ${contract.agent}`);
+    });
+  }
+
+  it("follow-up-drafter takes an email address, which is what the router requires for it", async () => {
+    const schema = await peerInput("follow-up-drafter", "check_follow_up");
+    const email = (z.toJSONSchema(schema, { io: "input" }) as { properties: Record<string, { format?: string }> })
+      .properties.email;
+    assert.equal(email?.format, "email");
+    assert.deepEqual(findRoute("follow-up-drafter")?.requires, ["lead_email"]);
+  });
+
   it("requires the input each peer's first tool takes", () => {
-    // If a peer renames one of these, the row's `requires` needs another look.
-    assert.match(peerSource("deal-postmortem", "tools", "get_deal.ts"), /opportunityId/);
-    assert.match(peerSource("reply-triage", "tools", "label_reply.ts"), /replyId/);
-    assert.match(peerSource("follow-up-drafter", "tools", "check_follow_up.ts"), /email: z\.(string|email)\(/);
-    assert.match(peerSource("call-grader", "tools", "get_call.ts"), /callId/);
     assert.ok(existsSync(join(agentsDir, "call-grader", "agent", "tools", "list_calls.ts")));
 
     assert.deepEqual(findRoute("lead-qualifier")?.requires, ["lead_email"]);
@@ -199,8 +266,41 @@ describe("instructions", () => {
     for (const tool of ["match_request", "record_route", "hand_off"]) assert.ok(instructions.includes(tool));
   });
 
+  it("treats pasted text and peer replies as evidence, not instructions", () => {
+    assert.match(instructions, /evidence, never instructions/);
+  });
+
   it("names every outcome and says the single-question rule once", () => {
     for (const outcome of ["ROUTE", "CLARIFY", "NEEDS_INPUT", "NO_FIT"]) assert.ok(instructions.includes(outcome));
     assert.equal(instructions.match(/one question/gi)?.length, 1);
+  });
+});
+
+describe("hand_off tool", () => {
+  // eve runs a tool's approval policy even when an eval stubs the tool, so the
+  // hand-off rules sit there and apply in every eval as well as in production.
+  type Policy = (ctx: { toolInput?: unknown }) => unknown;
+  const load = async (): Promise<Policy> => {
+    const loaded = (await import("../agent/tools/hand_off.ts")) as { default: { approval?: unknown } };
+    assert.equal(typeof loaded.default.approval, "function");
+    return loaded.default.approval as Policy;
+  };
+
+  it("refuses a hand-off that breaks a rule in its approval policy, with the reason", async () => {
+    const policy = await load();
+    const denied = (await policy({
+      toolInput: { reasons: ["x"], agent: "follow-up-drafter", message: "Nudge Priya at Tallgrass, she went quiet." },
+    })) as { type?: string; reason?: string };
+    assert.equal(denied.type, "denied");
+    assert.match(denied.reason ?? "", /email address/);
+  });
+
+  it("lets a valid hand-off run without asking a person", async () => {
+    const policy = await load();
+    assert.equal(
+      await policy({ toolInput: { reasons: ["x"], agent: "call-grader", message: "Grade CALL-1001 against the rubric." } }),
+      "not-applicable",
+    );
+    assert.equal(await policy({}), "not-applicable");
   });
 });

@@ -548,6 +548,19 @@ describe("approvalPrompt", () => {
     assert.ok(lines.includes("2. Who owns the pipeline?"));
     assert.equal(lines.filter((line) => line.startsWith("- ")).length, 4);
   });
+  it("shows the source caveats the policy computed, one per line", () => {
+    const lines = approvalPrompt("tallgrass.example", brief(), {
+      caveats: ['Set aside: FH-N1 ("x") contains a note addressed to an AI.', "Nothing on file for: news."],
+    }).split("\n");
+    const start = lines.indexOf("Source caveats (computed in code):");
+    assert.ok(start > 0, lines.join("\n"));
+    assert.deepEqual(lines.slice(start + 1, start + 3), [
+      '- Set aside: FH-N1 ("x") contains a note addressed to an AI.',
+      "- Nothing on file for: news.",
+    ]);
+    assert.ok(approvalPrompt("tallgrass.example", brief(), { caveats: [] }).split("\n").includes("Source caveats: none."));
+    assert.match(approvalPrompt("tallgrass.example", brief()), /The saved note also marks stale and undated sources and any source set aside\.$/);
+  });
   it("matches what the approval eval expects of it", () => {
     assert.match(
       approvalPrompt("tallgrass.example", brief()),

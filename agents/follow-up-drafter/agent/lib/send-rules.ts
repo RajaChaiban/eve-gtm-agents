@@ -2,7 +2,7 @@
 // Pure functions, tested in tests/send-rules.test.ts.
 
 import type { OutboundEmail, OutboxRecord } from "./outbox.ts";
-import { checkDraft, checkEligibility, wordCount } from "./rules.ts";
+import { checkDraft, checkEligibility, LIMITS, wordCount } from "./rules.ts";
 import type { LeadThread, Touch } from "./types.ts";
 
 /**
@@ -53,7 +53,10 @@ export function checkSend(request: SendRequest, thread: LeadThread | null, today
       `followUpNumber is ${request.followUpNumber}, but the rules make this follow-up ${eligibility.followUpNumber}.`,
     );
   }
-  const draft = checkDraft({ subject: request.subject, body: request.body }, thread.touches);
+  const draft = checkDraft({ subject: request.subject, body: request.body }, thread.touches, {
+    leadName: thread.lead.name,
+    isFinalFollowUp: eligibility.isFinalFollowUp,
+  });
   problems.push(...draft.problems.map((problem) => problem.message));
   if (problems.length > 0) return { ok: false, problems };
   return {
@@ -66,6 +69,19 @@ export function checkSend(request: SendRequest, thread: LeadThread | null, today
       date: today,
     },
   };
+}
+
+/** Follow-ups already recorded by one session. Outbox ids are "<session id>:<call id>". */
+export function sendsInSession(records: readonly OutboxRecord[], sessionId: string): number {
+  return records.filter((record) => record.id.startsWith(`${sessionId}:`)).length;
+}
+
+/** A problem when the session has used up its sends, otherwise null. */
+export function sessionLimitProblem(records: readonly OutboxRecord[], sessionId: string): string | null {
+  const used = sendsInSession(records, sessionId);
+  return used >= LIMITS.maxSendsPerSession
+    ? `This session has already recorded ${used} follow-ups. The limit is ${LIMITS.maxSendsPerSession} per session; start a new one.`
+    : null;
 }
 
 /** The text the approver reads. It carries the whole email, so approval never depends on a preview. */

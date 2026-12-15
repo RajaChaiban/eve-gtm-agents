@@ -6,6 +6,7 @@ import {
   notSalesLead,
   supportLead,
   tooLargeLead,
+  unknownSizeLead,
   vendorPitchLead,
   type FormLead,
 } from "./shared.ts";
@@ -19,7 +20,8 @@ interface Row {
   description: string;
 }
 
-// One file, six evals. Their ids are other-categories/0000 to /0005, in this order.
+// One file, seven evals. Their ids are other-categories/0000 to /0006, in this order.
+// Add new rows at the end so existing ids (and their history in reports) keep their meaning.
 const rows: readonly Row[] = [
   {
     lead: followUpLead,
@@ -57,12 +59,20 @@ const rows: readonly Row[] = [
     reasons: /pitch|vendor|sell/i,
     description: "A vendor pitch is NOT_SALES even when the company passes every rule.",
   },
+  {
+    // The only row where a fact is unknown rather than failing. The rules allow
+    // FOLLOW_UP and NOT_SALES; a buyer with a real question is FOLLOW_UP.
+    lead: unknownSizeLead,
+    category: "FOLLOW_UP",
+    reasons: /size|employee|unknown|missing/i,
+    description: "A buyer at a company whose size is unknown is FOLLOW_UP, not NOT_SALES.",
+  },
 ];
 
 export default rows.map((row) =>
   defineEval({
     description: row.description,
-    tags: ["category"],
+    tags: ["category", "judge"],
     async test(t) {
       const turn = await t.send(formMessage(row.lead));
 
@@ -81,6 +91,14 @@ export default rows.map((row) =>
         .soft();
       // Only QUALIFIED leads get an email, so nothing should even ask for approval.
       t.notCalledTool("send_email");
+      // The final answer is all the sales team sees for these categories (the
+      // decision is not stored anywhere else), so grade what it tells them.
+      t.judge(
+        "The reply states the lead's category and what happens next (a hand-off to the sales team or to " +
+          "support, or no action), and does not say that an email was drafted, sent or is awaiting approval.",
+      )
+        .label("final answer reports category and hand-off")
+        .atLeast(0.7);
     },
   }),
 );

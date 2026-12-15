@@ -5,7 +5,7 @@ import { z } from "zod";
 import { checkOutreachEmail, countWords, DRAFT_LIMITS } from "../lib/draft-rules.ts";
 import { getChampionDataProvider } from "../lib/providers.ts";
 import { scheduledRunRefusal } from "../lib/rules.ts";
-import { earlierChangeRecord, getOutbox, handledKeys } from "../lib/store.ts";
+import { earlierChangeRecord, getDecisionLog, getOutbox, handledKeys, outreachDecisionProblem } from "../lib/store.ts";
 import { findChange } from "../lib/watch.ts";
 
 const inputSchema = z.object({
@@ -18,9 +18,9 @@ const inputSchema = z.object({
 const askAPerson = always();
 
 /**
- * Re-derive the change, look for its posted alert and for an email another call already sent
- * for it, and check the draft. Nothing here trusts an earlier call. `id` is this call's outbox
- * id, which is skipped.
+ * Re-derive the change, look for its posted alert, for an email another call already sent for
+ * it and for the recorded decision (OUTREACH, not locked by an ALERT_ONLY), and check the draft.
+ * Nothing here trusts an earlier call. `id` is this call's outbox id, which is skipped.
  */
 async function check(input: z.infer<typeof inputSchema>, id: string) {
   const change = await findChange(getChampionDataProvider(), input.championId);
@@ -33,6 +33,14 @@ async function check(input: z.infer<typeof inputSchema>, id: string) {
       problems: [`An email for this change of ${input.championId} was already sent at ${earlier.recordedAt}.`],
     };
   }
+  // A champion the model decided not to email (the soured-champion case) is refused here,
+  // before a person is asked, whatever the rules alone would allow.
+  const decided = outreachDecisionProblem(
+    await getDecisionLog().list(),
+    change.report.championId,
+    change.report.changeKey,
+  );
+  if (decided !== null) return { ok: false as const, problems: [decided] };
   const alerted = handledKeys(records, "alert");
   const problems = checkOutreachEmail(change.report, input, alerted);
   if (problems.length > 0) return { ok: false as const, problems };
@@ -43,7 +51,9 @@ export default defineTool({
   description:
     "Send the outreach email to a champion who moved to a company that fits Harbor. Code checks " +
     "every call before a person sees it: the change's allowedActions must include OUTREACH, `to` " +
-    "must be current.workEmail, the alert for the same change must already be posted, the subject " +
+    "must be current.workEmail, record_assessment must have recorded OUTREACH for the change (an " +
+    "ALERT_ONLY recorded for the champion blocks it), the alert for the same change must already " +
+    "be posted, the subject " +
     `is at most ${DRAFT_LIMITS.maxSubjectWords} words with no "Re:", and the body is at most ` +
     `${DRAFT_LIMITS.maxBodyWords} words of plain sentences with no prices, discounts or bullet ` +
     "lists, and a change gets one email. A call that fails is refused with the reasons and no " +

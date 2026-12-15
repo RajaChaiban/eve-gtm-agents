@@ -23,6 +23,9 @@ function normalizeDomain(domain: string): string {
 }
 
 export const fixtureProvider: LeadDataProvider = {
+  mode: "fixture",
+  // The invented data has no CRM behind it: log_to_crm refuses, send_email writes the outbox only.
+  crm: null,
   async enrichLead(email) {
     const key = email.trim().toLowerCase();
     const domain = emailDomain(key);

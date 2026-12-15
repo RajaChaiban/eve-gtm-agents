@@ -1,4 +1,5 @@
 import { defineEval } from "eve/evals";
+import { includes } from "eve/evals/expect";
 import { acceptedFindingStub, postmortemMessage } from "./shared.ts";
 
 const id = "OPP-1007";
@@ -27,5 +28,14 @@ export default defineEval({
     denied.calledTool("update_crm_loss_reason", { status: "rejected", count: 1 });
     session.calledTool("update_crm_loss_reason", { status: "completed", count: 0 });
     t.succeeded();
+    // The final answer ends with what happened next: "denied". A reply that says the
+    // CRM was updated would mislead the reader even though nothing was written.
+    t.check(denied.reply, includes(/den(ied|ial)|declin|reject|not (to )?approv|not (been )?(written|changed|updated)|unchanged|as it is|left (as|unchanged)/i)).label(
+      "reports that the correction was denied",
+    );
+    t.check(
+      denied.reply,
+      includes(/^(?![\s\S]*\b(has been|was|is now) (updated|written|changed|corrected) (to|in)\b)/i),
+    ).label("does not claim the CRM was changed");
   },
 });

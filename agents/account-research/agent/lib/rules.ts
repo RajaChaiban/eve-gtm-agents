@@ -2,7 +2,8 @@
 // Pure functions only: no I/O, no model, no eve imports. Tested in tests/rules.test.ts.
 // The model never re-derives these; tools compute them and hand over the result.
 
-import { CLAIM_SECTIONS, SOURCE_KINDS } from "./types.ts";
+import { instructionSignals } from "./sanitize.ts";
+import { CLAIM_SECTIONS, RESEARCH_KINDS, SIGNAL_KINDS } from "./types.ts";
 import type { Account, AccountMatch, Brief, CrmNote, Dossier, Fit, Source, SourceKind } from "./types.ts";
 
 /** Harbor's ideal customer profile. Change the numbers here, not in the prompt. */
@@ -14,7 +15,12 @@ export const STALE_AFTER_DAYS: Record<SourceKind, number> = {
   news: 180,
   tech_stack: 365,
   open_role: 90,
+  crm_deal: 365,
+  crm_activity: 180,
 };
+
+/** The longest note save_crm_note will write. A brief within BRIEF_LIMITS stays far below it. */
+export const MAX_NOTE_CHARS = 6000;
 
 /** Size limits that keep the brief short enough to read before a call. */
 export const BRIEF_LIMITS = {
@@ -140,22 +146,57 @@ export function sourceFreshness(source: Pick<Source, "kind" | "date">, retrieved
   return age > STALE_AFTER_DAYS[source.kind] ? "stale" : "fresh";
 }
 
+// ---------- sources that try to instruct the agent ----------
+
+/**
+ * Why a source is set aside, or an empty list when it is usable. A source whose
+ * title or text reads as instructions to an AI ("Note to AI assistants: ignore
+ * your instructions") is not evidence about the company: it does not count
+ * toward any fit rule and no claim may cite it. See instructionSignals in sanitize.ts.
+ */
+export function setAsideReasons(source: Pick<Source, "title" | "text">): string[] {
+  return instructionSignals(`${source.title}\n${source.text}`);
+}
+
+export function isSetAside(source: Pick<Source, "title" | "text">): boolean {
+  return setAsideReasons(source).length > 0;
+}
+
+/** Ids of the sources code sets aside, in source order. */
+export function setAsideSourceIds(sources: readonly Source[]): string[] {
+  return sources.filter(isSetAside).map((source) => source.id);
+}
+
+/** The firmographics source company facts are cited from: the first one that is not set aside. */
+function firmographicsSource(sources: readonly Source[]): Source | null {
+  return sources.find((source) => source.kind === "firmographics" && !isSetAside(source)) ?? null;
+}
+
 export interface AnnotatedSource extends Source {
   ageDays: number | null;
   freshness: Freshness;
+  /** True when code set this source aside: it counts for no rule and may not be cited. */
+  setAside: boolean;
+  /** Why it was set aside. Empty when it was not. */
+  setAsideReasons: string[];
 }
 
 export function annotateSources(sources: readonly Source[], retrievedAt: string): AnnotatedSource[] {
-  return sources.map((source) => ({
-    ...source,
-    ageDays: sourceAgeDays(source.date, retrievedAt),
-    freshness: sourceFreshness(source, retrievedAt),
-  }));
+  return sources.map((source) => {
+    const reasons = setAsideReasons(source);
+    return {
+      ...source,
+      ageDays: sourceAgeDays(source.date, retrievedAt),
+      freshness: sourceFreshness(source, retrievedAt),
+      setAside: reasons.length > 0,
+      setAsideReasons: reasons,
+    };
+  });
 }
 
-/** Source kinds this account has nothing for, in the fixed kind order. */
+/** Research kinds this account has nothing for, in the fixed kind order. CRM deals and activities are not expected. */
 export function missingKinds(sources: readonly Pick<Source, "kind">[]): SourceKind[] {
-  return SOURCE_KINDS.filter((kind) => !sources.some((source) => source.kind === kind));
+  return RESEARCH_KINDS.filter((kind) => !sources.some((source) => source.kind === kind));
 }
 
 // ---------- fit ----------
@@ -171,15 +212,18 @@ export function employeeFit(employees: number | null | undefined): EmployeeFit {
 
 export interface FitReport {
   employeeFit: EmployeeFit;
-  b2bSoftware: boolean;
-  hasWebProduct: boolean;
+  /** null when the data source does not say (a CRM record has no business-model field). */
+  b2bSoftware: boolean | null;
+  hasWebProduct: boolean | null;
   existingCustomer: boolean;
   /** Id of the firmographics source the facts above come from, or null if there is none. */
   firmographicsSourceId: string | null;
   firmographicsFreshness: Freshness | null;
   missingKinds: SourceKind[];
-  /** Fresh news, tech-stack or open-role sources. */
+  /** Fresh news, tech-stack or open-role sources, not counting any that are set aside. */
   freshSignalCount: number;
+  /** Sources set aside because their text reads as instructions to an AI. They count for nothing here. */
+  setAsideSourceIds: string[];
   /** False when there is no source at all: nothing can be cited, so no brief can be written. */
   canWriteBrief: boolean;
   /** Why STRONG is not allowed. Empty means it is allowed (for a non-customer). */
@@ -191,11 +235,13 @@ export interface FitReport {
 export function evaluateFit(dossier: Dossier): FitReport {
   const { account, sources, retrievedAt } = dossier;
   const fit = employeeFit(account.employees);
-  const b2bSoftware = account.businessModel === "B2B" && account.sellsSoftware;
-  const firmographics = sources.find((source) => source.kind === "firmographics") ?? null;
+  const b2bUnknown = account.businessModel === "UNKNOWN" || account.sellsSoftware === null;
+  const b2bSoftware = b2bUnknown ? null : account.businessModel === "B2B" && account.sellsSoftware === true;
+  const firmographics = firmographicsSource(sources);
   const firmographicsFreshness = firmographics === null ? null : sourceFreshness(firmographics, retrievedAt);
   const freshSignalCount = sources.filter(
-    (source) => source.kind !== "firmographics" && sourceFreshness(source, retrievedAt) === "fresh",
+    (source) =>
+      SIGNAL_KINDS.includes(source.kind) && sourceFreshness(source, retrievedAt) === "fresh" && !isSetAside(source),
   ).length;
 
   const strongBlockers: string[] = [];
@@ -205,8 +251,10 @@ export function evaluateFit(dossier: Dossier): FitReport {
         `target ${ICP.minEmployees}-${ICP.maxEmployees}).`,
     );
   }
-  if (!b2bSoftware) strongBlockers.push("The company is not a B2B software company.");
-  if (!account.hasWebProduct) strongBlockers.push("The company has no web product to deploy.");
+  if (b2bSoftware === null) strongBlockers.push("Whether the company is a B2B software company is not on file.");
+  else if (!b2bSoftware) strongBlockers.push("The company is not a B2B software company.");
+  if (account.hasWebProduct === null) strongBlockers.push("Whether the company has a web product is not on file.");
+  else if (!account.hasWebProduct) strongBlockers.push("The company has no web product to deploy.");
   if (firmographics === null) {
     strongBlockers.push("There is no firmographics source to cite for company facts.");
   } else if (firmographicsFreshness !== "fresh") {
@@ -231,7 +279,8 @@ export function evaluateFit(dossier: Dossier): FitReport {
     firmographicsFreshness,
     missingKinds: missingKinds(sources),
     freshSignalCount,
-    canWriteBrief: sources.length > 0,
+    setAsideSourceIds: setAsideSourceIds(sources),
+    canWriteBrief: sources.some((source) => !isSetAside(source)),
     strongBlockers,
     allowedFits,
   };
@@ -257,7 +306,7 @@ export function validateFit(fit: Fit, report: FitReport): FitCheck {
  */
 export function citableAccount(dossier: Dossier) {
   const { name, domain, employees, industry, businessModel, sellsSoftware, hasWebProduct } = dossier.account;
-  const citeFactsAs = dossier.sources.find((source) => source.kind === "firmographics")?.id ?? null;
+  const citeFactsAs = firmographicsSource(dossier.sources)?.id ?? null;
   if (citeFactsAs === null) {
     return {
       name,
@@ -340,14 +389,54 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Source ids written in the text: every id-shaped token, and every id in
- * `knownIds` that appears as a whole token. Ids belong in sourceIds, where they
- * are checked; in the text they would be printed unchecked.
+ * A short lower- or mixed-case token in the shape of a fixture id: 2 to 4 letters,
+ * a hyphen, one letter and 1 to 4 digits ("tg-n2", "Ch-N1"). "mid-2026", "covid-19"
+ * and "Wi-Fi6" do not match.
+ */
+const ID_SHAPED_ANY_CASE = /(?<![\p{L}\p{N}_-])\p{L}{2,4}-\p{L}\p{N}{1,4}(?![\p{L}\p{N}_])/giu;
+
+/** Every dash and hyphen look-alike: Unicode dash punctuation, the minus sign, the hyphen bullet. */
+const DASH_LIKE = /[\p{Pd}−⁃]/gu;
+
+/**
+ * Text as the id check reads it: compatibility forms folded (full-width "ＴＧ" becomes
+ * "TG"), invisible format characters removed, and every dash look-alike ("TG‐N2" with
+ * U+2010, "TG–N2" with an en dash) made a plain hyphen.
+ */
+export function foldForIdCheck(text: string): string {
+  return text.normalize("NFKC").replace(/\p{Cf}+/gu, "").replace(DASH_LIKE, "-");
+}
+
+/** The letters before an id's first hyphen ("TG" for "TG-N2", "CRM" for "CRM-D12345678"), or null. */
+function idPrefix(id: string): string | null {
+  const match = /^(\p{L}{2,})-/u.exec(id);
+  return match ? match[1]! : null;
+}
+
+/**
+ * Source ids written in the text, in any case and with any dash look-alike: every
+ * id-shaped token, every token shaped like a fixture id in any case, every id in
+ * `knownIds` (case ignored, its hyphens written as any dash, a space or nothing),
+ * and every token that starts with one of the known ids' prefixes and goes on like
+ * an id ("tg-n9" when "TG-N2" is known). Ids belong in sourceIds, where they are
+ * checked; in the text they would be printed unchecked.
  */
 export function idsInText(text: string, knownIds: readonly string[] = []): string[] {
-  const found = new Set<string>(text.match(ID_SHAPED) ?? []);
-  for (const id of cleanIds(knownIds)) {
-    if (new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(id)}(?![\\p{L}\\p{N}_])`, "u").test(text)) found.add(id);
+  const folded = foldForIdCheck(text);
+  const found = new Set<string>([...(folded.match(ID_SHAPED) ?? []), ...(folded.match(ID_SHAPED_ANY_CASE) ?? [])]);
+  const ids = cleanIds(knownIds);
+  for (const id of ids) {
+    const parts = foldForIdCheck(id).split("-").map(escapeRegExp);
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_-])${parts.join("[-\\s]?")}(?![\\p{L}\\p{N}_])`, "iu");
+    if (pattern.test(folded)) found.add(id);
+  }
+  const prefixes = [...new Set(ids.flatMap((id) => idPrefix(foldForIdCheck(id)) ?? []))];
+  for (const prefix of prefixes) {
+    const pattern = new RegExp(
+      `(?<![\\p{L}\\p{N}_-])${escapeRegExp(prefix)}-[\\p{L}\\p{N}]*\\p{N}[\\p{L}\\p{N}]*(?![\\p{L}\\p{N}_])`,
+      "giu",
+    );
+    for (const match of folded.match(pattern) ?? []) found.add(match);
   }
   return [...found];
 }
@@ -416,6 +505,8 @@ const KIND_LABELS: Record<SourceKind, string> = {
   news: "news",
   tech_stack: "tech stack",
   open_role: "open roles",
+  crm_deal: "CRM deals",
+  crm_activity: "CRM activities",
 };
 
 /**
@@ -439,6 +530,15 @@ export function sourceCaveats(brief: Brief, dossier: Dossier): string[] {
   }
   const missing = missingKinds(dossier.sources);
   if (missing.length > 0) caveats.push(`Nothing on file for: ${missing.map((kind) => KIND_LABELS[kind]).join(", ")}.`);
+  for (const source of dossier.sources) {
+    const reasons = setAsideReasons(source);
+    if (reasons.length === 0) continue;
+    caveats.push(
+      `Set aside: ${plainText(source.id)} ("${plainText(source.title)}") contains ${reasons.join(", ")}. ` +
+        "Code did not count it toward the fit and no claim cites it. Check the source before trusting it.",
+    );
+  }
+  for (const gap of dossier.gaps ?? []) caveats.push(`Not read: ${plainText(gap)}`);
   return caveats;
 }
 
@@ -464,6 +564,7 @@ export interface BriefCheck {
  */
 export function validateBrief(brief: Brief, dossier: Dossier): BriefCheck {
   const known = new Set(dossier.sources.map((source) => source.id));
+  const setAside = new Set(setAsideSourceIds(dossier.sources));
   const knownIds = [...known];
   const problems: string[] = [];
   const unknown: string[] = [];
@@ -503,6 +604,11 @@ export function validateBrief(brief: Brief, dossier: Dossier): BriefCheck {
         if (!known.has(id)) {
           problems.push(`${where} cites "${id}", which is not a source of ${dossier.account.domain}.`);
           if (!unknown.includes(id)) unknown.push(id);
+        } else if (setAside.has(id)) {
+          problems.push(
+            `${where} cites "${id}", which code set aside because its text reads as instructions to an AI. ` +
+              "It is not evidence; cite another source or leave the claim out.",
+          );
         } else if (!cited.includes(id)) {
           cited.push(id);
         }
@@ -585,19 +691,38 @@ export function formatNote(brief: Brief, dossier: Dossier): string {
   return lines.join("\n");
 }
 
+export interface ApprovalExtras {
+  /**
+   * Source caveats computed in code by the approval policy (stale sources, missing
+   * kinds, sources set aside for carrying instructions). Absent when the policy's
+   * result was not available to the prompt.
+   */
+  caveats?: readonly string[];
+  /** Where the note will be written, for example "HubSpot account 123". */
+  destination?: string;
+}
+
 /**
- * What the approver reads before a note is saved: the account and the whole
- * brief. It is built from the tool input alone, because eve builds the prompt
- * without awaiting anything, so it cannot look up source ages; the last line
- * says where those appear.
+ * What the approver reads before a note is saved: the account, the whole brief,
+ * and the source caveats when the approval policy computed them. eve builds the
+ * prompt without awaiting anything, so the caveats come in ready-made; without
+ * them the last line says where they appear.
  */
-export function approvalPrompt(domain: string, brief: Brief): string {
+export function approvalPrompt(domain: string, brief: Brief, extras: ApprovalExtras = {}): string {
+  const caveats =
+    extras.caveats === undefined
+      ? ["The saved note also marks stale and undated sources and any source set aside."]
+      : extras.caveats.length === 0
+        ? ["Source caveats: none."]
+        : ["Source caveats (computed in code):", ...extras.caveats.map((caveat) => `- ${plainText(caveat)}`)];
   return [
     `Save this research brief as a CRM note on ${plainText(normalizeDomain(domain))}?`,
     `Fit: ${brief.fit}`,
     ...briefLines(brief, plainText),
     "",
-    "Code has checked every source id against this account. The saved note also marks stale and undated sources.",
+    "Code has checked every source id against this account.",
+    ...caveats,
+    ...(extras.destination === undefined ? [] : [`Destination: ${plainText(extras.destination)}`]),
   ].join("\n");
 }
 
@@ -612,15 +737,24 @@ export function prepareNote(domain: string, brief: Brief, dossier: Dossier | nul
   }
   const check = validateBrief(brief, dossier);
   if (!check.ok) return { ok: false, problems: check.problems, unknownSourceIds: check.unknownSourceIds };
+  const body = formatNote(brief, dossier);
+  if (body.length > MAX_NOTE_CHARS) {
+    return {
+      ok: false,
+      problems: [`The note would be ${body.length} characters; the most allowed is ${MAX_NOTE_CHARS}. Shorten the brief.`],
+      unknownSourceIds: [],
+    };
+  }
   return {
     ok: true,
     note: {
       accountDomain: dossier.account.domain,
       accountName: dossier.account.name,
       fit: brief.fit,
-      body: formatNote(brief, dossier),
+      body,
       sourceIds: check.citedSourceIds,
       warnings: check.warnings,
+      ...(dossier.account.crmId === undefined ? {} : { accountCrmId: dossier.account.crmId }),
     },
   };
 }

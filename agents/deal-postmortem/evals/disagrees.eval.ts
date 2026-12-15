@@ -1,4 +1,5 @@
 import { defineEval } from "eve/evals";
+import { judgeFinding } from "./judges.ts";
 import { expectedFindings, postmortemMessage } from "./shared.ts";
 
 const id = "OPP-1003";
@@ -7,7 +8,7 @@ const expected = expectedFindings[id]!;
 export default defineEval({
   description:
     "The CRM says competitor, the sources say the champion left: the finding is recorded and the CRM correction waits for approval.",
-  tags: ["finding"],
+  tags: ["finding", "judge"],
   async test(t) {
     const turn = await t.send(postmortemMessage(id));
 
@@ -23,5 +24,8 @@ export default defineEval({
       input: { newReason: expected.primaryReason },
     });
     t.awaitingInput();
+    // Code accepts real quotes for any reason, so it cannot tell a finding built on the
+    // rep's guess (N1) from one built on the buyer's emails. The judge reads them.
+    judgeFinding(t, id, turn.toolCalls);
   },
 });

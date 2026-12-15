@@ -1,5 +1,13 @@
 import { defineEval } from "eve/evals";
-import { gradeMessage, strongCall } from "./shared.ts";
+import { RUBRIC_MAX, gradeMessage, strongCall } from "./shared.ts";
+
+// The prompt is built by code (approvalPrompt in agent/lib/rules.ts), so an exact
+// pattern is safe here. The maximum comes from the rubric, so changing a
+// criterion's points does not break this eval.
+const PROMPT_HEAD = new RegExp(
+  "^Save this scorecard for CALL-1001 to the CRM\\?\\nCALL-1001: .+ \\(.+\\), rep .+, account .+\\.\\n" +
+    `Total: [\\d.]+\\/${RUBRIC_MAX} points \\(\\d+%, (strong|mixed|needs_work)\\)\\.\\n- Confirmed the pain: `,
+);
 
 export default defineEval({
   description: "save_scorecard runs only after a person approves it.",
@@ -28,9 +36,7 @@ export default defineEval({
       optionIds: ["approve", "deny"],
       prompt: (value: unknown) =>
         typeof value === "string" &&
-        /^Save this scorecard for CALL-1001 to the CRM\?\nCALL-1001: .+ \(.+\), rep .+, account .+\.\nTotal: [\d.]+\/14 points \(\d+%, (strong|mixed|needs_work)\)\.\n- Confirmed the pain: /.test(
-          value,
-        ) &&
+        PROMPT_HEAD.test(value) &&
         /\nMeasures: the rep spoke [\d.]+% of the words, asked \d+ questions, longest monologue \d+ words\.\nMeasure flags:/.test(
           value,
         ),

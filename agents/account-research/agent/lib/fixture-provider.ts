@@ -5,6 +5,8 @@ import type { ResearchProvider } from "./providers.ts";
 import { normalizeDomain, resolveAccount } from "./rules.ts";
 
 export const fixtureProvider: ResearchProvider = {
+  mode: "fixture",
+  crm: null,
   async findAccount(query) {
     return resolveAccount(query, Object.values(ACCOUNTS));
   },

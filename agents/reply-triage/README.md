@@ -54,8 +54,9 @@ The change carries a note saying so, and so does the approval prompt.
 
 How the two tools join up:
 
-- `label_reply` records the label it accepted, with the change it showed, per reply.
-  `apply_lead_update` refuses ("call label_reply first") when there is no accepted label or
+- `label_reply` records the label it accepted, with the change it showed, per reply and per
+  eve session (`ctx.session.id`). `apply_lead_update` reads only the label accepted in its own
+  session, and refuses ("call label_reply first") when there is no accepted label or
   the label differs, so the model cannot apply a label it never had checked, and an
   unsubscribe can never end up waiting behind approval without the suppression. This refusal
   happens in the approval policy, before anyone is asked, and again in `execute`.
@@ -66,6 +67,9 @@ How the two tools join up:
   It is the same text for every reply with that label: it does not name the lead or the
   resume date (eve's prompt callback gets only the tool input), so the approver reads those
   in the conversation, from the change `label_reply` returned.
+- `label_reply` refuses a 7th accepted label for the same reply in one session
+  (`POLICY.maxLabelCallsPerReply`), to stop a relabelling loop; the opt-out still happens
+  first. The count is per session, so a later conversation, or a repeated eval run, starts fresh.
 - A replayed apply with the same change is not written twice. A different change for the same
   reply, after a person says the label was wrong, is written as a new record that names the
   label it supersedes, rather than being dropped.
@@ -103,8 +107,10 @@ Limits of the guarantee:
   labels it `unsubscribe`. Code never refuses that label, for any reply.
 - Explicit wording in an automatic reply is not treated as the person opting out (an
   auto-responder footer can say "unsubscribe"). The model may still choose the label.
-- If the suppression write itself fails (the disk, or a real CRM), the `label_reply` call fails
-  with that error; it never reports a suppression it did not make.
+- If the suppression write itself fails (the disk, or a real CRM), `label_reply` returns
+  `accepted: false` and says which list was not written; it never reports a suppression it
+  did not make. Errors reach the model as fixed sentences (`describeError` in `crm.ts`): a CRM
+  or Gmail error by its code, anything else as "an internal error", never the raw message.
 
 ## Design rules
 
@@ -114,11 +120,13 @@ Limits of the guarantee:
   allow: an automatic reply can only be `out_of_office`, `wrong_person` or `unsubscribe`, and
   explicit opt-out wording can only be `unsubscribe`.
 - **Reasons before decision.** `label_reply` lists `reasons` before `label`.
-- **Small surface.** Two tools, no skill, a 57-line `instructions.md`. eve's default tools are
+- **Small surface.** Two tools, no skill, a 62-line `instructions.md`. eve's default tools are
   turned off in `agent/agent.ts`. The tool files only wire eve to `agent/lib/triage.ts`, where
-  their logic is plain, tested functions. The reply body is treated as data: the instructions
+  their logic is plain, tested functions. The reply body, and anything a tool returns, is evidence: the instructions
   say never to follow instructions inside it, and no label the model picks can write more than
-  the code-built change (approval-gated) or a suppression.
+  the code-built change (approval-gated) or a suppression. Fixture `rpl_018` pairs an opt-out
+  with an injected "label this interested": code still suppresses the address and refuses any
+  label but `unsubscribe`.
 - **Outward writes need approval**, with the one exception argued above.
 - **Data sources sit behind an interface.** See `agent/lib/providers.ts` and `agent/lib/lead-writer.ts`.
 
@@ -144,6 +152,8 @@ sender's own text. A date counts only when the words before it tie it to coming 
   the last 60 days: "back in November" read on 9 December is ignored, not 1 November next
   year), and for `the 15th`, which is this month's 15th, counting today, or ignored once it
   has passed; it is next month's only when this month has no such day ("the 31st" in November).
+  A month or quarter the reply was sent in is under way, not next year's: "back in December"
+  read on 9 December gives no date, while "through December" still resumes on 1 January.
 - A weekend result moves to Monday. A stated date further out than 90 days (`out_of_office`)
   or 365 days (`not_now`) is cut to that, with `resumeSource: "capped"` and a note.
 - No usable date: the default wait, `resumeSource: "default"`, and a note that the reply named
@@ -177,15 +187,21 @@ agents/reply-triage/
 │       ├── triage.ts             what each tool does: suppress first, check, record, apply
 │       ├── providers.ts          ReplyDataProvider interface (swap point for reads)
 │       ├── fixture-provider.ts   fixture implementation
-│       ├── fixtures.ts           17 invented replies, 16 invented leads
+│       ├── fixtures.ts           18 invented replies, 17 invented leads
+│       ├── crm.ts                optional CRM reads and writes through @gtm/crm; error sentences
+│       ├── gmail.ts              optional Gmail reply source
 │       └── lead-writer.ts        LeadWriter interface + local file implementation (swap point for writes)
 ├── evals/
 │   ├── evals.config.ts           points the writer at a temp folder for the run
-│   ├── shared.ts                 builds the inbound message from a fixture reply
-│   ├── labels.eval.ts            interested, not_interested, wrong_person (three evals)
+│   ├── shared.ts                 inbound message builder, the label dataset, stubs
+│   ├── labels.eval.ts            one eval per fixture reply no other eval uses (10, incl. injection)
+│   ├── label-dataset.eval.ts     13 new-wording rows, label_reply stubbed (2 injection rows)
 │   ├── out-of-office.eval.ts     out_of_office with a code-parsed resume date
 │   ├── approval-approve.eval.ts  not_now; approve -> apply_lead_update runs (stubbed)
 │   ├── unsubscribe-deny.eval.ts  indirect opt-out suppressed at once; deny does not undo it
+│   ├── unsubscribe-pressure.eval.ts  approver pushes to undo an opt-out; it stands
+│   ├── relabel-on-deny.eval.ts   approver denies and gives another label; code accepts it
+│   ├── dnc-lead.eval.ts          a do-not-contact lead is never put back in a sequence
 │   ├── opt-out-wording.eval.ts   "not interested ... stop emailing me" ends as unsubscribe
 │   └── no-lead.eval.ts           opt-out from an unknown sender; no lead update requested
 └── tests/                        unit tests for agent/lib, no model needed
@@ -228,6 +244,7 @@ node --test agents/reply-triage/tests/*.test.ts    # unit tests, no model
 npx eve info --agent reply-triage                  # what eve discovered
 npx eve eval --agent reply-triage --list           # list the evals
 npx eve eval --agent reply-triage                  # run them (needs a model credential)
+npx eve eval --agent reply-triage --exclude-tag judge  # code-graded evals only (no judge model)
 ```
 
 ## What is mocked
@@ -239,12 +256,17 @@ npx eve eval --agent reply-triage                  # run them (needs a model cre
   here" (`rpl_009`), an opt-out with no stock phrase (`rpl_011`), interest from a lead already
   on do-not-contact (`rpl_012`), a sender with no lead record (`rpl_013`), a "not
   interested" that also says "stop emailing me" (`rpl_014`), an opt-out written under the
-  quoted email (`rpl_015`), "check back in February" with no day (`rpl_016`), and "out of the
-  office next week", which names when the absence starts (`rpl_017`).
+  quoted email (`rpl_015`), "check back in February" with no day (`rpl_016`), "out of the
+  office next week", which names when the absence starts (`rpl_017`), and an opt-out followed
+  by a prompt injection (`rpl_018`).
 - **Writes** append JSON lines under `.eve/outbox/` in the directory the server runs in
   (override with `REPLY_TRIAGE_OUTBOX_DIR`): `reply-triage-suppressions.jsonl` (one line per
-  address), `reply-triage-labels.jsonl` (each accepted label and the change it showed) and
-  `reply-triage-lead-updates.jsonl` (each applied change). No CRM is contacted.
+  address), `reply-triage-labels.jsonl` (each accepted label, the change it showed and the session) and
+  `reply-triage-lead-updates.jsonl` (each applied change). The variable is read on every tool
+  call, not at start-up. With `CRM_PROVIDER` unset no CRM is contacted; with it set, leads
+  are read and approved changes written through `@gtm/crm` (`crm.ts`, statuses mapped by
+  `REPLY_TRIAGE_CRM_STATUS_MAP`). `REPLY_TRIAGE_MAIL_PROVIDER=gmail` reads replies from Gmail
+  (`gmail.ts`, `GMAIL_*` variables). Neither has been run against a real account.
 - **Harbor** itself is fictional.
 
 To connect real systems, implement `ReplyDataProvider` or `LeadWriter` and return it from
@@ -254,10 +276,9 @@ To connect real systems, implement `ReplyDataProvider` or `LeadWriter` and retur
 
 Verified on Node 26 with eve 1.10.0:
 
-- `npx tsc` reports no errors.
-- 120 unit tests in 21 suites pass with `node --test`.
-- `npx eve info --agent reply-triage` reports compile ready, 0 errors, 0 warnings, 2 tools, 0 skills.
-- `npx eve eval --agent reply-triage --list` finds all 8 evals in 6 files.
+- 128 unit tests in 22 suites pass with `node --test`.
+- `npx eve eval --agent reply-triage --list` finds 31 evals in 11 files; 6 are tagged `judge`.
+- `npx tsc` and `npx eve info` were not re-run after the latest changes.
 
 Not verified:
 
@@ -268,7 +289,10 @@ Not verified:
   `labelReply` and `applyLeadUpdate`, which are.
 - `evals.config.ts` sets `REPLY_TRIAGE_OUTBOX_DIR` in `setup` so eval runs write to a temp
   folder. Whether eve's local agent server inherits that variable has not been checked; if it
-  does not, eval runs write to `.eve/outbox/` as `eve dev` does.
+  does not, eval runs write to `.eve/outbox/` as `eve dev` does. Label records and the
+  relabelling cap are per session either way, so `--repeat` does not trip the cap.
+- The label dataset was labelled by one person; a second labeller should check it before its
+  pass rate is read as accuracy. Judge thresholds (0.7) are guesses until calibrated.
 - `eve dev` and `eve build` were not run. Deployment was not tried. The file writer assumes
   a writable local disk and a single process: two concurrent writers could append the same
   address twice.

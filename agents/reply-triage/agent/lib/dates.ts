@@ -78,6 +78,10 @@ const RECENT_PAST_DAYS = 60;
 export function nextOccurrence(month: number, dayOfMonth: number, today: string): string | null {
   const year = Number(today.slice(0, 4));
   const thisYear = makeDay(year, month, dayOfMonth);
+  // Across the year boundary: "until 28 December" read on 5 January is last
+  // December's date, a stale reply, not this coming December.
+  const lastYear = makeDay(year - 1, month, dayOfMonth);
+  if (lastYear !== null && recentlyPast(lastYear, today)) return null;
   if (thisYear !== null && thisYear >= today) return thisYear;
   if (thisYear !== null && recentlyPast(thisYear, today)) return null;
   return makeDay(year + 1, month, dayOfMonth);
@@ -197,8 +201,18 @@ function findMentions(text: string, today: string): Mention[] {
       const target = MONTHS[m[2]!]!;
       const day = m[1] === "mid" ? 15 : m[1] === "late" ? 21 : 1;
       let targetYear = m[3] !== undefined ? Number(m[3]) : year;
+      // Across the year boundary: "back in December" read in January is last
+      // December, which ended within 60 days, not the December eleven months away.
+      if (m[3] === undefined && recentlyPast(makeDay(year - 1, target, lastDayOfMonth(year - 1, target))!, today)) {
+        return absolute(null);
+      }
       if (m[3] === undefined && makeDay(targetYear, target, day)! <= today) {
-        if (recentlyPast(makeDay(targetYear, target, lastDayOfMonth(targetYear, target))!, today)) return absolute(null);
+        const monthEnd = makeDay(targetYear, target, lastDayOfMonth(targetYear, target))!;
+        // "back in December" read on 9 December: the month is under way, so it is
+        // today (no future return date), not next December. "through December"
+        // still ends on 31 December.
+        if (monthEnd >= today) return absolute(today, monthEnd);
+        if (recentlyPast(monthEnd, today)) return absolute(null);
         targetYear += 1;
       }
       return absolute(makeDay(targetYear, target, day), makeDay(targetYear, target, lastDayOfMonth(targetYear, target))!);
@@ -214,8 +228,15 @@ function findMentions(text: string, today: string): Mention[] {
     (m) => {
       const first = (Number(m[1]) - 1) * 3 + 1;
       let targetYear = m[2] !== undefined ? Number(m[2]) : year;
+      // "Q4" read in January: last year's Q4 just ended, so it is past.
+      if (m[2] === undefined && recentlyPast(makeDay(year - 1, first + 2, lastDayOfMonth(year - 1, first + 2))!, today)) {
+        return absolute(null);
+      }
       if (m[2] === undefined && makeDay(targetYear, first, 1)! <= today) {
-        if (recentlyPast(makeDay(targetYear, first + 2, lastDayOfMonth(targetYear, first + 2))!, today)) return absolute(null);
+        const quarterEnd = makeDay(targetYear, first + 2, lastDayOfMonth(targetYear, first + 2))!;
+        // "back in Q4" read in December: this quarter, not next year's.
+        if (quarterEnd >= today) return absolute(today, quarterEnd);
+        if (recentlyPast(quarterEnd, today)) return absolute(null);
         targetYear += 1;
       }
       return absolute(makeDay(targetYear, first, 1), makeDay(targetYear, first + 2, lastDayOfMonth(targetYear, first + 2))!);

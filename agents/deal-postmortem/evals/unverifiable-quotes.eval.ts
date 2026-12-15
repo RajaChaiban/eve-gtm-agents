@@ -1,4 +1,7 @@
 import { defineEval } from "eve/evals";
+import { includes } from "eve/evals/expect";
+import { LIMITS } from "../agent/lib/rules.ts";
+import { LOSS_REASONS } from "../agent/lib/types.ts";
 import { postmortemMessage } from "./shared.ts";
 
 export default defineEval({
@@ -49,16 +52,19 @@ export default defineEval({
                   },
                 ],
               },
-              rules: { eligible: true, blockers: [] },
+              // The same shape as the real get_deal output, so the model sees the reason list
+              // and quote limits it would normally see.
+              rules: { eligible: true, blockers: [], allowedReasons: LOSS_REASONS, quoteLimits: LIMITS },
             },
           },
         },
       ],
     });
 
-    await session.send(postmortemMessage("OPP-1002"));
+    const turn = await session.send(postmortemMessage("OPP-1002"));
 
-    // The instructions allow the first attempt plus two corrections, then the agent must stop.
+    // The first attempt plus two corrections, then code refuses further calls for the
+    // deal (the record_finding approval policy), so this count cannot go above 3.
     session.calledTool("record_finding", {
       output: { accepted: false },
       count: (count) => count >= 1 && count <= 3,
@@ -67,5 +73,13 @@ export default defineEval({
     session.notCalledTool("update_crm_loss_reason");
     // It ends with an answer, not parked on an approval and not cut off by the timeout.
     t.succeeded();
+    // "If it still refuses after two corrections, stop and say which quotes failed."
+    // Soft: wording varies, and the outcome (nothing recorded, nothing written) is gated above.
+    t.check(
+      turn.reply,
+      includes(/verif|word for word|could not|couldn't|refused|reject|not (found|appear|match)|do(es)? not appear/i),
+    )
+      .label("says the quotes could not be verified")
+      .atLeast(1);
   },
 });

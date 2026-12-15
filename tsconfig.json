@@ -10,5 +10,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["agents/**/*.ts", "evals/**/*.ts"]
+  "include": ["agents/**/*.ts", "evals/**/*.ts", "packages/**/*.ts"]
 }

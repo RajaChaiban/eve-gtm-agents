@@ -1,8 +1,13 @@
 // Shared types for the account-research agent. No eve imports here: everything
 // in agent/lib is plain TypeScript so it can be unit-tested without a model.
 
-export const SOURCE_KINDS = ["firmographics", "news", "tech_stack", "open_role"] as const;
+/** The kinds of outside research a brief is expected to have. "Nothing on file for" lists the missing ones. */
+export const RESEARCH_KINDS = ["firmographics", "news", "tech_stack", "open_role"] as const;
+/** Every kind of source: the research kinds, plus deals and activities read from a connected CRM. */
+export const SOURCE_KINDS = [...RESEARCH_KINDS, "crm_deal", "crm_activity"] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
+/** Fresh sources of these kinds count as buying signals for the STRONG rule. CRM records do not. */
+export const SIGNAL_KINDS: readonly SourceKind[] = ["news", "tech_stack", "open_role"];
 
 /** One piece of research. Every claim in a brief must cite at least one `id`. */
 export interface Source {
@@ -24,10 +29,15 @@ export interface Account {
   /** null when the data source does not know. */
   employees: number | null;
   industry: string;
-  businessModel: "B2B" | "B2C" | "AGENCY" | "OTHER";
-  sellsSoftware: boolean;
-  hasWebProduct: boolean;
+  /** "UNKNOWN" when the data source does not say (a CRM has no such field). */
+  businessModel: "B2B" | "B2C" | "AGENCY" | "OTHER" | "UNKNOWN";
+  /** null when the data source does not say. */
+  sellsSoftware: boolean | null;
+  /** null when the data source does not say. */
+  hasWebProduct: boolean | null;
   isHarborCustomer: boolean;
+  /** The account's record id in the connected CRM. Absent for fixture accounts. */
+  crmId?: string;
 }
 
 /** Everything the research sources hold on one account. */
@@ -36,6 +46,11 @@ export interface Dossier {
   sources: Source[];
   /** The day the sources were fetched (YYYY-MM-DD). Source age is measured from here. */
   retrievedAt: string;
+  /**
+   * What could not be read this time (a source that failed, a list cut at its limit).
+   * Absent or empty when everything was read. Shown to the model and printed in the note.
+   */
+  gaps?: string[];
 }
 
 /**
@@ -46,8 +61,8 @@ export interface Dossier {
  */
 export type AccountMatch =
   | { status: "found"; account: Account }
-  | { status: "ambiguous"; candidates: Account[] }
-  | { status: "not_found" };
+  | { status: "ambiguous"; candidates: Account[]; reason?: string }
+  | { status: "not_found"; reason?: string };
 
 export const FITS = ["STRONG", "POSSIBLE", "POOR", "EXISTING_CUSTOMER"] as const;
 export type Fit = (typeof FITS)[number];
@@ -81,4 +96,6 @@ export interface CrmNote {
   sourceIds: string[];
   /** Source caveats computed in code. They are also the last section of `body`. */
   warnings: string[];
+  /** The account's CRM record id, when a CRM is connected. The note is attached to it. */
+  accountCrmId?: string;
 }

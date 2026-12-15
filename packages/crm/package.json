@@ -1,0 +1,13 @@
+{
+  "name": "@gtm/crm",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One CRM connector interface for the GTM agents: fixture, HubSpot, Salesforce.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts"
+  }
+}

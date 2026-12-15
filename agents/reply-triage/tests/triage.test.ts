@@ -3,11 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { CrmError } from "@gtm/crm";
 import { REPLIES } from "../agent/lib/fixtures.ts";
 import { fileLeadWriter, readJsonLines } from "../agent/lib/lead-writer.ts";
 import type { LeadWriter } from "../agent/lib/lead-writer.ts";
 import { getReplyDataProvider } from "../agent/lib/providers.ts";
 import type { ReplyDataProvider } from "../agent/lib/providers.ts";
+import { POLICY } from "../agent/lib/rules.ts";
 import { applyLeadUpdate, labelReply, refusalBeforeApproval } from "../agent/lib/triage.ts";
 import type { Reply } from "../agent/lib/types.ts";
 
@@ -55,7 +57,7 @@ describe("labelReply: an unsubscribe is never blocked", () => {
   it("suppresses even when the lead lookup fails, and says so", async () => {
     await withWriter(async (writer) => {
       const failing = oneReply(optOut, async () => {
-        throw new Error("CRM timed out");
+        throw new CrmError("unavailable", "CRM timed out", { provider: "hubspot" });
       });
       const result = await labelReply({ replyId: "rpl_x", reasons, label: "not_interested" }, failing, writer);
       assert.equal(result.suppressed, true);
@@ -63,7 +65,19 @@ describe("labelReply: an unsubscribe is never blocked", () => {
       const unsubscribed = await labelReply({ replyId: "rpl_x", reasons, label: "unsubscribe" }, failing, writer);
       assert.equal(unsubscribed.accepted, false);
       assert.equal(unsubscribed.suppressed, true);
-      assert.match(problemOf(unsubscribed), /CRM timed out.*do-not-contact/s);
+      // describeError turns a CrmError into a fixed sentence; it never passes the raw message on.
+      assert.match(problemOf(unsubscribed), /The CRM \(hubspot\) did not answer.*do-not-contact/s);
+    });
+  });
+  it("does not pass a non-CRM error's own message to the model", async () => {
+    await withWriter(async (writer) => {
+      const failing = oneReply(optOut, async () => {
+        throw new Error("secret stack detail");
+      });
+      const result = await labelReply({ replyId: "rpl_x", reasons, label: "unsubscribe" }, failing, writer);
+      assert.equal(result.suppressed, true);
+      assert.doesNotMatch(problemOf(result), /secret stack detail/);
+      assert.match(problemOf(result), /internal error.*do-not-contact/s);
     });
   });
   it("accepts an opt-out from a sender with no lead record and asks for no update", async () => {
@@ -132,6 +146,33 @@ describe("applyLeadUpdate: only the change label_reply accepted", () => {
       // No lead record: label_reply recorded no change.
       await labelReply({ replyId: "rpl_013", reasons, label: "unsubscribe" }, provider, writer);
       assert.match(String(await refusalBeforeApproval({ replyId: "rpl_013", label: "unsubscribe" }, writer)), /No lead record/);
+    });
+  });
+  it("caps label_reply calls per reply within one session only", async () => {
+    await withWriter(async (writer) => {
+      for (let i = 0; i < POLICY.maxLabelCallsPerReply; i += 1) {
+        const ok = await labelReply({ replyId: "rpl_004", reasons, label: "not_interested" }, provider, writer, null, "s1");
+        assert.equal(ok.accepted, true);
+      }
+      const capped = await labelReply({ replyId: "rpl_004", reasons, label: "not_interested" }, provider, writer, null, "s1");
+      assert.equal(capped.accepted, false);
+      assert.match(problemOf(capped), /labelled 6 times already in this conversation/);
+      // Another session (a repeated eval run, a later conversation) starts fresh.
+      const fresh = await labelReply({ replyId: "rpl_004", reasons, label: "not_interested" }, provider, writer, null, "s2");
+      assert.equal(fresh.accepted, true);
+    });
+  });
+  it("applies only a label accepted in the same session", async () => {
+    await withWriter(async (writer) => {
+      await labelReply({ replyId: "rpl_004", reasons, label: "not_interested" }, provider, writer, null, "s1");
+      await labelReply({ replyId: "rpl_004", reasons, label: "interested" }, provider, writer, null, "s2");
+      assert.equal(await refusalBeforeApproval({ replyId: "rpl_004", label: "not_interested" }, writer, "s1"), null);
+      assert.match(String(await refusalBeforeApproval({ replyId: "rpl_004", label: "not_interested" }, writer, "s2")), /accepted "interested"/);
+      assert.match(String(await refusalBeforeApproval({ replyId: "rpl_004", label: "interested" }, writer, "s3")), /call label_reply first/i);
+      const applied = await applyLeadUpdate({ replyId: "rpl_004", label: "not_interested" }, provider, writer, null, "s1");
+      assert.equal(applied.applied, true);
+      const other = await applyLeadUpdate({ replyId: "rpl_004", label: "not_interested" }, provider, writer, null, "s2");
+      assert.equal(other.applied, false);
     });
   });
   it("does not record a refused label", async () => {

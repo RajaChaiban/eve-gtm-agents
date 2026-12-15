@@ -10,8 +10,11 @@ export default defineEvalConfig({
   maxConcurrency: 2,
   // label_reply is not stubbed in every eval, so it writes suppression and label
   // lines. Point the writer at a temp folder for the run and delete it afterwards.
-  // setup runs before eve starts the local agent server; that the server sees this
-  // variable has not been checked, because the evals have not been run.
+  // setup runs before eve starts the local agent server; the writer reads the
+  // variable on every tool call, not at import. That the server process inherits
+  // it has not been checked, because the evals have not been run. If it does not,
+  // the writer falls back to .eve/outbox; label records and the relabelling cap are
+  // scoped to the eve session, so repeated runs (--repeat) still start fresh.
   async setup() {
     const outboxDir = await mkdtemp(join(tmpdir(), "reply-triage-evals-"));
     process.env.REPLY_TRIAGE_OUTBOX_DIR = outboxDir;

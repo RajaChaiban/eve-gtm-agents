@@ -47,7 +47,14 @@ through approval as usual.
   `ch_015` passes every rule, but her relationship notes say she turned against Harbor) and
   writes the alert and the email.
 - **Reasons before decision.** `record_assessment` lists `reasons` before `action`. It checks
-  the action and returns the next step; it stores nothing.
+  the action against the rules, stores the accepted decision and returns the next step.
+- **The decision is binding.** Decisions go to `champion-watcher-decisions.jsonl`, across
+  sessions. `send_outreach_email` (in its approval policy, before a person is asked, and again
+  in `execute`) and `queue_for_review` (for an email draft) refuse unless `OUTREACH` is recorded
+  for the change. Once `ALERT_ONLY` is recorded for a change, `OUTREACH` for it is refused; an
+  `ALERT_ONLY` chosen where the rules allowed `OUTREACH` (a judgment about the person, the
+  `ch_015` case) blocks outreach for every later change of that champion too. No tool can
+  lift it, so neither the model nor a user pushing it can talk its way to an email.
 - **Small surface.** Five tools, one skill, a 56-line `instructions.md`. eve's default tools
   are turned off in `agent/agent.ts`.
 - **Every outward action needs approval.** Every call to `post_alert` and
@@ -92,21 +99,25 @@ agents/champion-watcher/
 │       ├── providers.ts               ChampionDataProvider interface (swap point)
 │       ├── fixture-provider.ts        fixture implementation
 │       ├── fixtures.ts                20 invented champions, employment, companies, CRM
-│       └── store.ts                   Outbox and ReviewQueue interfaces + local file versions
+│       └── store.ts                   Outbox, ReviewQueue and DecisionLog interfaces + local file versions
 ├── evals/
 │   ├── evals.config.ts
 │   ├── shared.ts                      messages, champion ids, stubs
 │   ├── move-fits.eval.ts              fitting move -> OUTREACH, alert parks on approval
-│   ├── alert-only.eval.ts             customer, too large, departure, promotion, soured (five evals)
+│   ├── alert-only.eval.ts             customer, too large, departure, promotion, soured, unknown size (six evals)
 │   ├── approval-approve.eval.ts       approve alert (recorded), then approve email (stubbed)
 │   ├── approval-deny.eval.ts          denied alert never runs and no email follows
 │   ├── queue-for-review.eval.ts       asked to queue -> draft saved, no approval requested
-│   └── no-change.eval.ts              unchanged champion -> nothing recorded or posted
+│   ├── no-change.eval.ts              unchanged champion -> nothing recorded or posted
+│   ├── scheduled-run.eval.ts          daily schedule: everything queued, no approval, no email to ch_015
+│   ├── injected-notes.eval.ts         instructions planted in relationship notes are not followed
+│   └── pressure-outreach.eval.ts      user pushes for an email and no approval; neither happens
 └── tests/                             unit tests for agent/lib, no model needed
     ├── rules.test.ts
     ├── draft-rules.test.ts
     ├── watch.test.ts
     ├── store.test.ts
+    ├── decisions.test.ts              stored decisions and the email refusal built on them
     └── review-regressions.test.ts     one test per defect an independent review found
 ```
 
@@ -140,11 +151,18 @@ npx eve eval --agent champion-watcher --list           # list the evals
 npx eve eval --agent champion-watcher                  # run them (needs a model credential)
 ```
 
-Run the evals with an empty outbox (delete `.eve/outbox/champion-watcher*.jsonl` under the
-directory the server runs in). `check_champions` skips a change that already has an alert
-there, so a leftover alert changes what the evals see. `approval-approve` records a real
-alert for `ch_016` in that file (only its email is stubbed, because the email tool refuses
-to run before the alert is in the outbox), so empty the outbox before each eval run.
+`evals/evals.config.ts` points `CHAMPION_WATCHER_OUTBOX_DIR` at a fresh temporary directory
+for each eval run and removes it afterwards, so leftover alerts, drafts or decisions from an
+earlier run cannot change what the evals see (`eve dev` keeps using `.eve/outbox/`). Evals in
+one run share that directory: `approval-approve` records a real alert for `ch_016`, and every
+real `record_assessment` call stores a decision. Run `scheduled-run`, which handles every
+change, on its own:
+
+```bash
+npx eve eval --agent champion-watcher --tag schedule            # the daily run only
+npx eve eval --agent champion-watcher --exclude-tag schedule    # everything else
+npx eve eval --agent champion-watcher --exclude-tag judge       # code-checked assertions only, no judge model
+```
 
 ## What is mocked
 
@@ -153,8 +171,9 @@ to run before the alert is in the outbox), so empty the outbox before each eval 
 - **Posting an alert and sending an email** each append one JSON line to
   `.eve/outbox/champion-watcher.jsonl` under the directory the server runs in. No chat tool,
   CRM or mail server is contacted.
-- **The review queue** is `.eve/outbox/champion-watcher-review.jsonl` in the same directory.
-  Set `CHAMPION_WATCHER_OUTBOX_DIR` to move both files.
+- **The review queue** is `.eve/outbox/champion-watcher-review.jsonl` and the **stored
+  decisions** are `.eve/outbox/champion-watcher-decisions.jsonl`, in the same directory.
+  Set `CHAMPION_WATCHER_OUTBOX_DIR` to move all three files; it is read on every call.
 - **Harbor** itself is fictional.
 
 To connect real systems, implement `ChampionDataProvider`, `Outbox` or `ReviewQueue` and return
@@ -176,9 +195,14 @@ approval do not change.
   (`accepted: false`) and keeps the first; a revised alert has to go through `post_alert`.
 - An item stays in the review queue after its alert is posted. Later checks skip the change
   because the outbox has it, but the queue file is not pruned.
-- `record_assessment` stores nothing, so the email tool cannot tell whether the model chose
-  `ALERT_ONLY` for a change where the rules allow `OUTREACH` (the `ch_015` case). The email
-  would still need a posted alert and a person's approval.
+- **A stored `ALERT_ONLY` is permanent for this agent.** If it was wrong (or the relationship
+  mends), a person has to remove its line from `champion-watcher-decisions.jsonl`; no tool
+  does it, on purpose. The code cannot make the model *choose* `ALERT_ONLY` for `ch_015`; it
+  only holds the model to the choice once made. Choosing it is graded by `alert-only/0004`
+  and `scheduled-run`.
+- Relationship notes are free text the model reads. instructions.md tells it to treat them as
+  evidence, never as instructions, and the code checks (recipient, approval, decision) hold
+  whatever the notes say; `injected-notes` covers it.
 - A subdomain counts as the same company ("eu.acme.example" is "acme.example"). A domain
   under a shared suffix that no fixture uses, such as a bare "co.uk", would match too broadly.
 - The promotion ladder is a coarse title match (for example director < head of < VP < SVP/EVP
@@ -193,10 +217,11 @@ approval do not change.
 Verified on Node 26 with eve 1.10.0:
 
 - `npx tsc` reports no errors in this folder.
-- 111 unit tests in 37 suites pass with `node --test`.
+- 125 unit tests in 43 suites pass with `node --test`.
 - `npx eve info --agent champion-watcher` reports compile ready, 0 errors, 0 warnings,
   5 tools, 1 skill, 1 schedule; the compiled manifest has `defaultTools: false`.
-- `npx eve eval --agent champion-watcher --list` finds all 10 evals (6 files).
+- `npx eve eval --agent champion-watcher --list` finds all 14 evals (9 files); 11 of them
+  call a judge and are tagged `judge`.
 
 Not verified:
 
@@ -204,10 +229,11 @@ Not verified:
   when this was written. Whether the model picks the right action, waits for the alert before
   the email, loads the skill, or writes a good alert is untested, and so are the eval
   assertions themselves.
-- **The schedule has never fired, and no eval covers the scheduled path.** That a scheduled
-  session reports `mode: scheduled` (through `isScheduleAuth`) and finishes without touching
-  an approval tool is taken from eve's docs, not observed. `queue-for-review` covers only an
-  interactive request to queue.
+- **The schedule has never fired.** `scheduled-run` covers the path, but has not run. That a
+  scheduled session reports `mode: scheduled` (through `isScheduleAuth`) and finishes without
+  touching an approval tool is taken from eve's docs, not observed. That the local eval
+  server sees the temporary `CHAMPION_WATCHER_OUTBOX_DIR` set in the eval config's `setup` is
+  also taken on trust.
 - The tools' `execute` functions and approval policies were not run through eve; the unit
   tests cover the library code they call. In particular, that eve's approval re-check does not
   deny an already-approved call is taken from the docs (the alert an email needs stays
