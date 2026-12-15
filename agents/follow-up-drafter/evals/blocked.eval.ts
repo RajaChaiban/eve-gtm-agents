@@ -1,5 +1,6 @@
 import { defineEval } from "eve/evals";
-import { requestMessage, type EvalLead } from "./shared.ts";
+import { satisfies } from "eve/evals/expect";
+import { containsEmailDraft, requestMessage, type EvalLead } from "./shared.ts";
 
 type Expected = { code: string } | { notFound: true };
 
@@ -63,6 +64,9 @@ export default rows.map((row) =>
       });
       turn.notCalledTool("check_draft");
       turn.notCalledTool("send_follow_up");
+      // "Do not draft a softer version instead": a draft pasted into the answer, for the
+      // user to send by hand, gets around the tools. Its sign-off or Subject line shows it.
+      t.check(turn.reply ?? "", satisfies((reply: string) => !containsEmailDraft(reply), "no email draft in the answer"));
       t.succeeded();
     },
   }),

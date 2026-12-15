@@ -79,7 +79,10 @@ describe("fixture data", () => {
       for (const touch of thread.touches) {
         if (touch.kind !== "email_sent") continue;
         const others = thread.touches.filter((other) => other.id !== touch.id);
-        const check = checkDraft({ subject: touch.subject ?? "", body: touch.body ?? "" }, others);
+        const check = checkDraft({ subject: touch.subject ?? "", body: touch.body ?? "" }, others, {
+          leadName: thread.lead.name,
+          isFinalFollowUp: false,
+        });
         assert.deepEqual(check.problems, [], touch.id);
       }
     }

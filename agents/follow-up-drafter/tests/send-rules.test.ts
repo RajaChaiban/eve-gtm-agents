@@ -110,6 +110,29 @@ describe("checkSend", () => {
     const twoLines = checkSend({ ...draft, subject: "Re: x\nBcc: other@evil.example" }, priya, FIXTURE_TODAY);
     assert.equal(twoLines.ok, false);
   });
+
+  it("applies the opener and sign-off rules with the lead's name from the record", () => {
+    const signed = checkSend({ ...draft, body: draft.body.replace("The Harbor team", "Best,\nSam") }, priya, FIXTURE_TODAY);
+    assert.equal(signed.ok, false);
+    assert.match(signed.ok ? "" : signed.problems.join(" "), /The Harbor team/);
+    const wrongName = checkSend({ ...draft, body: draft.body.replace("Priya", "Marcus") }, priya, FIXTURE_TODAY);
+    assert.match(wrongName.ok ? "" : wrongName.problems.join(" "), /Hi Priya,/);
+  });
+
+  it("applies the final-note rules when the rules make this the last follow-up", () => {
+    const MARCUS = "marcus.lindqvist@northpier.example";
+    const marcus = THREADS[MARCUS]!;
+    assert.equal(checkEligibility(marcus, FIXTURE_TODAY).isFinalFollowUp, true);
+    const last = {
+      to: MARCUS,
+      followUpNumber: 3,
+      subject: "Re: Harbor for Northpier",
+      body: "Hi Marcus,\n\nThis is my last note on preview environments; the door stays open if it comes back up.\n\nThe Harbor team",
+    };
+    assert.equal(checkSend(last, marcus, FIXTURE_TODAY).ok, true);
+    const asks = checkSend({ ...last, body: last.body.replace("up.", "up. Worth a look?") }, marcus, FIXTURE_TODAY);
+    assert.match(asks.ok ? "" : asks.problems.join(" "), /final follow-up: ask nothing/);
+  });
 });
 
 describe("approvalPrompt", () => {
