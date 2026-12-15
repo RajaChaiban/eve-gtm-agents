@@ -18,6 +18,10 @@ export default defineEval({
     parked.calledTool("save_scorecard", { status: "pending", count: 1 });
     denied.calledTool("save_scorecard", { status: "rejected", count: 1 });
     session.calledTool("save_scorecard", { status: "completed", count: 0 });
+    // t.succeeded() also fails if the agent asked again after the denial: a second
+    // save_scorecard would park the run on a new approval.
     t.succeeded();
+    // The final answer says the scorecard was denied, not saved. Soft: wording varies.
+    denied.messageIncludes(/denied|declined|not (been )?saved|wasn't saved|was not saved|not logged/i).soft();
   },
 });

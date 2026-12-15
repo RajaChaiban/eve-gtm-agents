@@ -4,27 +4,16 @@ import { crmRecordId, getCrm } from "../lib/crm.ts";
 import { getCallProvider } from "../lib/providers.ts";
 import { approvalPrompt, buildScorecard, type ScorecardResult } from "../lib/rules.ts";
 import { type Grading, gradingSchema } from "../lib/schemas.ts";
-import type { Scorecard } from "../lib/types.ts";
+import { keepForPrompt, scorecardForPrompt } from "../lib/prompt-store.ts";
 
 const askAPerson = always();
 
-// eve builds the approval prompt synchronously, right after the async policy
-// for the same tool call. The policy keeps the scorecard it verified here, by
-// tool call id, so the prompt can name the rep, account and measures without
-// loading the call again. If the entry is missing (another process built the
-// prompt), approvalPrompt says the details could not be loaded.
-const verifiedForPrompt = new Map<string, Scorecard>();
-const MAX_KEPT = 50;
-
-function keepForPrompt(callId: string, scorecard: Scorecard): void {
-  verifiedForPrompt.delete(callId);
-  verifiedForPrompt.set(callId, scorecard);
-  while (verifiedForPrompt.size > MAX_KEPT) {
-    const oldest = verifiedForPrompt.keys().next().value;
-    if (oldest === undefined) break;
-    verifiedForPrompt.delete(oldest);
-  }
-}
+// eve builds the approval prompt synchronously from the tool input, after the
+// async policy and not necessarily in the same process. The policy writes the
+// scorecard it verified to a file beside the CRM outbox, named by a hash of the
+// grading (lib/prompt-store.ts), and the prompt reads it back, so it can name the
+// rep, account and measures. If the file is missing, approvalPrompt says the
+// details could not be loaded.
 
 /** Load the call and run every check again. Nothing here trusts an earlier grade_call. */
 async function check(grading: Grading): Promise<ScorecardResult> {
@@ -51,16 +40,15 @@ export default defineTool({
       if (!input.success) return askAPerson(ctx);
       const result = await check(input.data);
       if (result.ok) {
-        keepForPrompt(ctx.callId, result.scorecard);
+        await keepForPrompt(input.data, result.scorecard);
         return askAPerson(ctx);
       }
-      verifiedForPrompt.delete(ctx.callId);
       return {
         type: "denied",
         reason: `Refused by the rules in code, not by a person. ${result.problems.join(" ")}`,
       };
     },
-    prompt: ({ input, callId }) => approvalPrompt(input, verifiedForPrompt.get(callId)),
+    prompt: ({ input }) => approvalPrompt(input, scorecardForPrompt(input)),
   },
   async execute(input, ctx) {
     // Checked again here: execute must be safe even if the approval setup changes.

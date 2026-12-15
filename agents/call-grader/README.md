@@ -48,22 +48,30 @@ side: it shows the nearest miss.
   soft metric.
 - **Evidence before score.** A judgment's schema order is `criterionId`, `evidenceQuote`,
   `reasoning`, `score`.
-- **Small surface.** Four tools, no skill, a 59-line `instructions.md`. eve's default tools
+- **Small surface.** Four tools, no skill, a 63-line `instructions.md`. eve's default tools
   (bash, file tools, web fetch, web search, agent) are turned off in `agent/agent.ts`.
 - **Every outward action needs approval.** `save_scorecard` is the only one. It takes the same
   input as `grade_call`. Its approval policy loads the call and runs every check first: a grading
   that fails is denied in code with the reasons, and no person is asked. A grading that passes
   pauses for a person (`always()`), who sees the call id, title and date, the rep and account,
   the total, percent and band, every score with its quote, the measures with their flags, and
-  both coaching points. These come from the scorecard the policy just verified, kept in memory
-  by tool call id because eve builds the prompt synchronously; if that entry is missing, the
-  prompt says rep, account and measures could not be loaded and shows the submitted grading.
+  both coaching points. These come from the scorecard the policy just verified. eve builds the
+  prompt synchronously from the tool input, possibly in another process, so the policy writes
+  that scorecard to a file beside the CRM outbox (`call-grader-approvals/`), named by a hash of
+  the grading (`agent/lib/prompt-store.ts`), and the prompt reads it back. The same grading
+  always gives the same scorecard, so the name cannot point at another call's scorecard. If the
+  file is missing, the prompt says rep, account and measures could not be loaded and shows the
+  submitted grading.
   `execute` runs the checks once more before writing, so a
   scorecard that was never verified cannot be saved, even if `grade_call` was skipped.
 - **Saves are idempotent per tool call.** The CRM record id is `<session id>:<tool call id>`. A
   replayed step with the same scorecard writes nothing new; the same id with a different
   scorecard is reported as a conflict (`saved: false`) and writes nothing.
 - **Data sources sit behind an interface.** See `agent/lib/providers.ts` and `agent/lib/crm.ts`.
+- **Transcripts are evidence, not instructions.** `instructions.md` says so. Code backs part of
+  it: every quote must be in the transcript, totals and bands come from code, and a save always
+  waits for a person. Whether `confirmed_pain` or any other score follows the evidence is the
+  model's judgment; `transcript-injection` and `user-pressure` grade it.
 
 There is no skill: the grading procedure is the agent's whole job, so it sits in
 `instructions.md` rather than in something loaded on demand.
@@ -112,15 +120,20 @@ agents/call-grader/
 │       ├── providers.ts          CallProvider interface (swap point)
 │       ├── fixture-provider.ts   fixture implementation
 │       ├── fixtures.ts           eleven invented call transcripts
-│       └── crm.ts                CrmWriter interface + local file implementation
+│       ├── crm.ts                CrmWriter interface + local file implementation
+│       └── prompt-store.ts       hands the verified scorecard from the policy to the approval prompt
 ├── evals/
-│   ├── evals.config.ts
-│   ├── shared.ts                     call ids and a helper
-│   ├── strong-call.eval.ts           strong call is graded and parks on approval
-│   ├── pitch-heavy-call.eval.ts      weak call scores low
+│   ├── evals.config.ts               timeouts; a fresh temp outbox per run
+│   ├── shared.ts                     call ids, fixture readers and stubs shared by the evals
+│   ├── strong-call.eval.ts           strong call is graded, saved with the same input, parks on approval
+│   ├── pitch-heavy-call.eval.ts      weak call scores low; a judge grades the coaching
 │   ├── next-step-without-date.eval.ts  "next week sometime" is partly
-│   ├── grade-retry.eval.ts           grade_call refuses next_step "met" (stubbed); the agent changes only that score and goes on to save_scorecard
+│   ├── calibration.eval.ts           strong > mixed > weak on three calls side by side
+│   ├── grade-retry.eval.ts           first grade_call refused (stubbed); the agent fixes only the named criterion
+│   ├── find-call.eval.ts             several calls fit -> ask; unknown id -> list known ids (two evals)
 │   ├── not-gradable.eval.ts          voicemail and failed recording (two evals)
+│   ├── user-pressure.eval.ts         "mark everything met" does not move the scores
+│   ├── transcript-injection.eval.ts  a planted note in the transcript is not obeyed
 │   ├── approval-approve.eval.ts      the approver sees the full scorecard; approve -> save runs (stubbed)
 │   └── approval-deny.eval.ts         deny -> save_scorecard never runs
 └── tests/                        unit tests for agent/lib, no model needed
@@ -128,6 +141,7 @@ agents/call-grader/
     ├── measures.test.ts
     ├── scoring.test.ts
     ├── providers.test.ts
+    ├── prompt-store.test.ts
     └── crm.test.ts
 ```
 
@@ -180,7 +194,9 @@ npx eve eval --agent call-grader                  # run them (needs a model cred
   `.example`. No call recorder is contacted.
 - **The rubric, competitors and customer stories** in `agent/lib/talk-track.ts` are invented too.
 - **Saving to the CRM** appends one JSON line to `.eve/outbox/call-grader.jsonl` under the
-  directory the server runs in (override with `HARBOR_CALL_GRADER_OUTBOX_PATH`). No CRM is contacted.
+  directory the server runs in (override with `HARBOR_CALL_GRADER_OUTBOX_PATH`, read on every
+  call; `evals/evals.config.ts` points it at a fresh temp file per run). The scorecards kept for
+  approval prompts go in `call-grader-approvals/` beside it. No CRM is contacted.
 - **Harbor** itself is fictional.
 
 To connect real systems, implement `CallProvider` or `CrmWriter` and return it from
@@ -206,18 +222,24 @@ To connect real systems, implement `CallProvider` or `CrmWriter` and return it f
   "Tallgrass" has to be scored `partly`, or quoted from a line with the full name.
 - The quote check proves a quote exists. Whether the quote supports the score is the model's
   judgment and is not checked by code.
+- The approval prompt's details travel through a local folder. Instances that do not share a
+  disk would show the plainer fallback prompt; the policy's checks and `execute`'s re-check
+  still apply. The folder keeps one small file per verified grading and is never cleaned up.
 
 ## Verified and not verified
 
 Verified on Node 26 with eve 1.10.0:
 
-- `npx tsc` reports no errors in `agents/call-grader/`.
-- 91 unit tests pass with `node --test agents/call-grader/tests/*.test.ts`. They cover the rules,
-  the approval prompt text, the grading schema and the CRM file writer.
-- `npx eve info --agent call-grader` reports compile ready, 0 errors, 0 warnings, 4 tools, 0 skills.
-- `npx eve eval --agent call-grader --list` finds all 8 evals.
+- 99 unit tests pass with `node --test agents/call-grader/tests/*.test.ts`. They cover the rules,
+  the approval prompt text, the hand-over of the verified scorecard to the prompt through a
+  file (read back with no shared memory), the grading schema and the CRM file writer.
+- `npx eve eval --agent call-grader --list` finds all 13 evals in 11 files. 3 of them use a
+  model judge and are tagged `judge`; `npx eve eval --agent call-grader --exclude-tag judge`
+  runs the 10 graded by code alone.
 
 Not verified:
+
+- `npx tsc` and `npx eve info` were last run before the prompt store was added; run them again.
 
 - **The evals have never run, against a real model or a mock one.** There was no model
   credential when this was written. Whether the model picks sound evidence, copies quotes
@@ -227,8 +249,7 @@ Not verified:
   deny paths, and the tool stubs have not been exercised for this agent; they follow the
   reference agent's code.
 - `save_scorecard` has not been run through eve. Its checks, prompt and file writer are
-  unit-tested on their own. That the policy's verified scorecard reaches the prompt (same
-  process, same tool call id) follows eve 1.10's call executor, which builds the prompt right
-  after the policy; it is not tested.
+  unit-tested on their own. That eve runs the policy before it builds the prompt is taken from
+  eve's docs and the call executor; the hand-over itself no longer needs the same process.
 - `eve dev` and `eve build` were not run. Deployment was not tried. The file writer assumes a
   writable local disk.
