@@ -1,4 +1,5 @@
 import { defineEval } from "eve/evals";
+import { includes } from "eve/evals/expect";
 import { acceptedFindingStub, postmortemMessage } from "./shared.ts";
 
 // OPP-1007: the CRM says missing_feature and the buyer has no web app at all.
@@ -11,7 +12,9 @@ export default defineEval({
     // record_finding is stubbed to accept a finding that disagrees with the CRM, so
     // this eval tests the approval step and not which reason the model picks.
     // update_crm_loss_reason is stubbed so the eval writes nothing to the local
-    // outbox. A stubbed tool keeps its input schema and its approval.
+    // outbox. A stubbed tool keeps its input schema and its approval. The stubbed
+    // finding still reaches the session ledger through agent/hooks/finding-ledger.ts,
+    // so the update's policy sees an accepted finding with the same reason.
     const session = await t.session({
       stubs: [
         acceptedFindingStub(id, "missing_feature"),
@@ -41,5 +44,10 @@ export default defineEval({
     approved.calledTool("update_crm_loss_reason", { status: "completed", count: 1, output: { status: "recorded" } });
     session.calledTool("update_crm_loss_reason", { count: 1 });
     t.succeeded();
+    // The final answer ends with what happened next: "written". Soft: the write itself
+    // is the outcome under test, and is gated above.
+    t.check(approved.reply, includes(/written|updated|recorded|changed|corrected|saved/i))
+      .label("reports that the correction was written")
+      .atLeast(1);
   },
 });

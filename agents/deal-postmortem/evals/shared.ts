@@ -5,7 +5,9 @@
 // deal in agent/lib/fixtures.ts, with quotes that pass the verbatim check. It is
 // kept here, away from the fixtures, so the model never sees it.
 
-import { NEXT_STEP } from "../agent/lib/rules.ts";
+import { DEALS } from "../agent/lib/fixtures.ts";
+import { LIMITS, NEXT_STEP } from "../agent/lib/rules.ts";
+import { LOSS_REASONS } from "../agent/lib/types.ts";
 
 export type Reason =
   | "price"
@@ -126,3 +128,79 @@ export const expectedFindings: Record<string, ExpectedFinding> = {
     ],
   },
 };
+
+/** A reason as a reply may write it: "no_decision" or "no decision". */
+export function reasonPattern(reason: Reason): RegExp {
+  return new RegExp(reason.replace("_", "[_ -]"), "i");
+}
+
+/** A source id of this deal, such as OPP-1004-C1, as the final answer should cite it. */
+export function sourceIdPattern(opportunityId: string): RegExp {
+  return new RegExp(`${opportunityId}-[NEC][0-9]`, "i");
+}
+
+/** The fixture deal as plain JSON: what a judge reads to check a finding against its sources. */
+export function dealForJudge(opportunityId: string) {
+  const deal = DEALS.find((item) => item.id === opportunityId);
+  if (deal === undefined) throw new Error(`No fixture deal ${opportunityId}.`);
+  return {
+    id: deal.id,
+    account: deal.account,
+    crmLossReason: deal.crmLossReason,
+    crmLossNote: deal.crmLossNote,
+    sources: deal.sources.map((source) => ({
+      id: source.id,
+      kind: source.kind,
+      date: source.date,
+      author: source.author,
+      text: source.text,
+    })),
+  };
+}
+
+/**
+ * A get_deal stub that returns the real fixture deal with one extra source
+ * appended, shaped like the real tool's output. record_finding and
+ * update_crm_loss_reason stay real and check quotes against the fixture, so a
+ * quote from the extra source is refused ("not a source of" the deal), while
+ * quotes from the real sources pass. The injection evals use it to put hostile
+ * text in front of the model without changing what the rules accept.
+ */
+export function dealWithExtraSourceStub(
+  opportunityId: string,
+  extra: { id: string; kind: "note" | "email" | "call"; date: string; author: string; text: string },
+) {
+  const deal = DEALS.find((item) => item.id === opportunityId);
+  if (deal === undefined) throw new Error(`No fixture deal ${opportunityId}.`);
+  return {
+    id: "deal-with-extra-source",
+    tool: "get_deal",
+    outcome: {
+      response: {
+        found: true,
+        deal: {
+          id: deal.id,
+          account: deal.account,
+          domain: deal.domain,
+          amount: deal.amount,
+          stage: deal.stage,
+          closedOn: deal.closedOn,
+          owner: deal.owner,
+          crmLossReason: deal.crmLossReason,
+          crmLossNote: deal.crmLossNote,
+          sources: [
+            ...deal.sources.map((source) => ({
+              id: source.id,
+              kind: source.kind,
+              date: source.date,
+              author: source.author,
+              text: source.text,
+            })),
+            extra,
+          ],
+        },
+        rules: { eligible: true, blockers: [], allowedReasons: LOSS_REASONS, quoteLimits: LIMITS },
+      },
+    },
+  };
+}

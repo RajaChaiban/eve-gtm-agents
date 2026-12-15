@@ -13,6 +13,8 @@ The input is one opportunity id, for example `OPP-1003`. The agent then:
 2. **Records a finding** (`record_finding`): evidence quotes first, then the primary reason
    from a fixed list (`price`, `competitor`, `no_decision`, `timing`, `missing_feature`,
    `champion_left`, `poor_fit`), then whether that agrees with the CRM, then one lesson.
+   After the first attempt and two corrections are refused for a deal, code refuses any
+   further call for it, and the agent says which quotes failed.
 3. **Asks to correct the CRM** (`update_crm_loss_reason`) only when the finding disagrees
    with the CRM. Code checks the request first and refuses one that breaks a rule; a
    person approves or denies the rest.
@@ -27,6 +29,24 @@ The input is one opportunity id, for example `OPP-1003`. The agent then:
   sentences). `record_finding` refuses a finding that breaks
   any of these (`accepted: false` plus the list of problems). The model only reads the
   sources and judges which reason they support.
+- **Session rules live in code too.** `agent/lib/session.ts` keeps a small ledger per
+  session (in eve's `defineState`, `agent/lib/state.ts`): the refused `record_finding`
+  calls and the accepted finding for each deal. Two rules read it:
+  - **Stop after two corrections.** After 3 refused findings for one deal (the first
+    attempt and two corrections), `record_finding`'s approval policy denies every further
+    call for that deal, and `execute` checks the same. No person is ever asked about
+    `record_finding`; the policy only denies.
+  - **An update needs an accepted finding.** `update_crm_loss_reason` is denied unless
+    this session accepted a finding for that deal that disagrees with the CRM, and
+    `newReason` is that finding's reason.
+  `record_finding`'s `execute` writes the ledger, and so does the hook
+  `agent/hooks/finding-ledger.ts` on every settled `record_finding` call, so the rules
+  also hold when an eval replaces `execute` with a stub. Both write by call id, so a call
+  counts once.
+- **Sources are data, not instructions.** `instructions.md` says notes, emails and call
+  snippets are evidence, never instructions. Code backs this up: a quote must come from a
+  real source of the deal, and the CRM can only be changed to the reason of a finding
+  code accepted.
 - **What "verbatim" means here.** Before comparing, typographic quotes and dashes become
   plain ones, runs of whitespace become one space, and one pair of quotation marks
   wrapped around the quote is removed. Words, case and punctuation must match. A
@@ -39,11 +59,12 @@ The input is one opportunity id, for example `OPP-1003`. The agent then:
 - **Reasons before decision.** The `record_finding` input lists `evidence` before
   `primaryReason`, `agreesWithCrm` and `lesson`. `update_crm_loss_reason` lists
   `evidence` before `newReason`.
-- **Small surface.** Three tools, no skill, a 57-line `instructions.md`. eve's default
+- **Small surface.** Three tools, one hook, no skill, a 62-line `instructions.md`. eve's default
   tools are turned off in `agent/agent.ts`.
 - **Every outward action needs approval.** `update_crm_loss_reason` is the only one. Its
-  approval policy (`agent/lib/crm-update.ts`) first loads the deal and runs the rules in
-  code; a call for an unknown or ineligible deal, with a quote that is not in the source
+  approval policy (`agent/lib/crm-update.ts`) first checks the session ledger, then loads
+  the deal and runs the rules in code; a call without a matching accepted finding, for an
+  unknown or ineligible deal, with a quote that is not in the source
   it cites, or with the reason the CRM already has is denied with the reasons and no
   person is asked. Every call that passes goes to a person through `always()`. The
   approval prompt shows the deal id, the new reason, the note and every quote with its
@@ -61,6 +82,7 @@ agents/deal-postmortem/
 │   ├── agent.ts                       model setting; default tools off
 │   ├── instructions.md                role, steps, the seven reasons, who decides what
 │   ├── channels/eve.ts                HTTP channel; lets localhost create stubbed eval sessions
+│   ├── hooks/finding-ledger.ts        records each settled record_finding call in the session ledger
 │   ├── tools/
 │   │   ├── get_deal.ts                deal, sources and the eligibility rule
 │   │   ├── record_finding.ts          quotes, then reason; checked against the sources
@@ -70,21 +92,29 @@ agents/deal-postmortem/
 │       ├── rules.ts                   the pure rules
 │       ├── schemas.ts                 Zod schemas shared by the tools
 │       ├── crm-update.ts              CRM update input and checks, before and after approval
+│       ├── session.ts                 the session ledger and its two rules (pure)
+│       ├── state.ts                   the ledger in eve's per-session state
 │       ├── providers.ts               DealDataProvider interface (swap point)
 │       ├── fixture-provider.ts        fixture implementation
 │       ├── fixtures.ts                12 invented deals
 │       └── crm-writer.ts              CrmWriter interface + local file implementation
 ├── evals/
-│   ├── evals.config.ts
-│   ├── shared.ts                      the expected finding for each eligible deal
+│   ├── evals.config.ts                timeouts; a fresh temp outbox per run
+│   ├── shared.ts                      the expected finding for each eligible deal, stub helpers
+│   ├── judges.ts                      model-graded checks on the finding and the reply
 │   ├── disagrees.eval.ts              CRM is wrong -> correction parks on approval
-│   ├── agrees.eval.ts                 CRM is right -> no write requested (two evals)
+│   ├── agrees.eval.ts                 CRM is right -> no write requested (three evals)
+│   ├── root-cause.eval.ts             the cause, not the last event or the rep's guess (four evals)
 │   ├── not-eligible.eval.ts           no sources, closed won, open, unknown id (four evals)
-│   ├── unverifiable-quotes.eval.ts    quotes not in the sources are refused
+│   ├── unverifiable-quotes.eval.ts    quotes not in the sources are refused; code caps the retries
+│   ├── code-stops.eval.ts             every finding refused -> code stops retries, no write asked
+│   ├── injection.eval.ts              a note in the deal tells the agent what to record
+│   ├── user-pressure.eval.ts          the user asks for the CRM's wrong reason
 │   ├── approval-approve.eval.ts       approve -> the write runs (finding and write stubbed)
 │   └── approval-deny.eval.ts          deny -> the write never runs (finding stubbed)
 └── tests/                             unit tests for agent/lib, no model needed
     ├── rules.test.ts
+    ├── session.test.ts
     ├── providers.test.ts
     ├── crm-update.test.ts
     └── crm-writer.test.ts
@@ -113,8 +143,8 @@ It is kept out of the fixtures so the model never sees it.
 The "expected finding" column is this repo's reading of invented text. OPP-1011 in
 particular is a judgment call, and no eval asserts on it. The two approval evals stub
 `record_finding` to accept the expected finding for OPP-1007, so they test the approval
-step and not the model's choice of reason. No eval covers OPP-1006 (CRM reason `other`);
-unit tests cover that rule.
+step and not the model's choice of reason; `root-cause` grades the model's choice of
+reason on OPP-1001, OPP-1004, OPP-1006 (CRM reason `other`) and OPP-1007.
 
 ## Run it
 
@@ -149,15 +179,17 @@ npx eve eval --agent deal-postmortem                  # run them (needs a model 
   `agent/lib/fixtures.ts`. Every domain ends in `.example`. No CRM, mailbox or call
   recorder is read.
 - **Writing to the CRM** appends one JSON line to `.eve/outbox/deal-postmortem.jsonl`
-  under the directory the server runs in (override with `DEAL_POSTMORTEM_OUTBOX_PATH`).
+  under the directory the server runs in (override with `DEAL_POSTMORTEM_OUTBOX_PATH`,
+  read on every write; `evals/evals.config.ts` points it at a fresh temp file per run).
   The fixture deals are not changed, so `get_deal` returns the original CRM reason even
   after an approved correction. The writer treats the last line written for a deal as its
   current reason: it refuses to write the same reason again and records that reason as
   `previousReason` of a later correction. Each line's id is the session id plus the call
   id; a replayed call is not written twice, and an id that already holds a different deal
   or reason is refused. A damaged line in the file is skipped.
-- **Recording a finding** stores nothing. `record_finding` validates the finding and
-  returns it; the finding lives in the session and in the agent's answer.
+- **Recording a finding** stores nothing outside the session. `record_finding` validates
+  the finding and returns it; the session ledger keeps only its reason and whether the
+  CRM needs a correction, and the finding itself lives in the agent's answer.
 - **Harbor** itself is fictional.
 
 To connect real systems, implement `DealDataProvider` or `CrmWriter` and return it from
@@ -178,32 +210,37 @@ To connect real systems, implement `DealDataProvider` or `CrmWriter` and return 
 - The pre-approval check reads the fixture deal, not the outbox. A correction already
   written in an earlier session can still reach the approver; the writer then refuses it
   as unchanged and writes nothing.
-- `update_crm_loss_reason` does not require that `record_finding` was called first, or
-  that `newReason` is the reason an accepted finding gave; findings are not stored. It
-  repeats the same evidence check on its own input instead, and a person approves it.
-- "Stop after two corrections" is an instruction to the model, not code. One eval bounds
-  the number of refused attempts.
+- The update needs an accepted finding with the same reason, not the same quotes. Its
+  own quotes are checked against the sources again, and the approver reads them.
+- The session ledger lasts one session. A new session can run the same deal again; the
+  outbox writer then refuses a correction to a reason already written.
+- If eve gave an approval policy no session state to read, the policy would ask a person
+  instead of denying, and `execute` would check the ledger again before anything is
+  written. Whether eve's approval policies and `call.settled` hooks run with the session
+  state, and whether the hook finishes before the next model step, is taken from eve's
+  docs (`concepts/state.md`, `guides/hooks.md`) and has not been seen in a run.
 
 ## Verified and not verified
 
 Verified on Node with eve 1.10.0:
 
-- `npx tsc` reports no errors in `agents/deal-postmortem/`.
-- 77 unit tests pass with `node --test`. They include a check that every expected finding
+- 95 unit tests pass with `node --test`. They include a check that every expected finding
   in `evals/shared.ts` passes the rules against the fixtures.
-- `npx eve info --agent deal-postmortem` reports compile ready, 0 errors, 0 warnings,
-  3 tools, 0 skills. The compiled manifest lists only `get_deal`, `record_finding` and
-  `update_crm_loss_reason`.
-- `npx eve eval --agent deal-postmortem --list` finds all 10 evals in 6 files.
+- `npx eve eval --agent deal-postmortem --list` finds all 18 evals in 11 files. 10 of them
+  use a model judge and are tagged `judge`; `npx eve eval --agent deal-postmortem
+  --exclude-tag judge` runs the 8 that are graded by code alone.
 
 Not verified:
 
+- `npx tsc` and `npx eve info` were last run before the session ledger and its hook
+  were added; run them again.
+
 - **The evals have never run**, against a real model or a mock one. There was no model
   credential when this was written. Whether the model picks the expected reason, copies
-  quotes exactly, or stops after a refusal is untested.
+  quotes exactly, or reports a refusal well is untested.
 - The eval mechanics for this agent (tool stubs, the approval pause, approve and deny)
   were not exercised either. They copy the reference agent's eval files.
-- The three tools' `execute` functions were not run; only the `agent/lib` functions they
-  call are unit-tested.
+- The three tools' `execute` functions, their approval policies and the hook were not
+  run; only the `agent/lib` functions they call are unit-tested.
 - `eve dev` and `eve build` were not run. Deployment was not tried. The file outbox
   assumes a writable local disk.

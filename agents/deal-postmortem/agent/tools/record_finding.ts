@@ -3,7 +3,11 @@ import { z } from "zod";
 import { evidenceSchema, opportunityIdSchema } from "../lib/schemas.ts";
 import { getDealDataProvider } from "../lib/providers.ts";
 import { NEXT_STEP, validateFinding } from "../lib/rules.ts";
+import { findingStop, MAX_REFUSED_FINDINGS, withAccepted, withRefusal } from "../lib/session.ts";
+import { ledgerState, readLedger, updateLedger } from "../lib/state.ts";
 import { LOSS_REASONS } from "../lib/types.ts";
+
+const stopInput = z.object({ opportunityId: z.string() });
 
 export default defineTool({
   description:
@@ -11,7 +15,9 @@ export default defineTool({
     "quotes first, then the primary reason, then whether it agrees with the CRM, then one lesson. " +
     "The tool checks that every quote appears word for word in the source it cites and refuses " +
     "the finding otherwise; if it returns accepted: false, fix what `problems` lists and call it " +
-    "again. An accepted finding is returned to you, not saved anywhere: report it in your answer.",
+    `again. After ${MAX_REFUSED_FINDINGS} refusals for one deal (the first attempt and two corrections) ` +
+    "code refuses every further call for that deal: stop and say which quotes failed. An accepted " +
+    "finding is returned to you, not saved anywhere: report it in your answer.",
   // Key order is deliberate: the model writes the evidence before the reason,
   // so the reason follows from the quotes instead of being justified afterwards.
   inputSchema: z.object({
@@ -28,19 +34,32 @@ export default defineTool({
       .min(1)
       .describe("One sentence a sales team could act on next time. Specific to this deal."),
   }),
-  async execute({ opportunityId, evidence, primaryReason, agreesWithCrm, lesson }) {
+  // No person is ever asked here. The policy only stops the agent after the first
+  // attempt and two corrections were refused for a deal; it runs even when an eval
+  // replaces execute with a stub, so the cap holds there too.
+  approval: (ctx) => {
+    const input = stopInput.safeParse(ctx.toolInput);
+    const ledger = readLedger();
+    if (!input.success || ledger === null) return "not-applicable";
+    const stop = findingStop(ledger, input.data.opportunityId);
+    return stop === null ? "not-applicable" : { type: "denied" as const, reason: `Refused by code. ${stop}` };
+  },
+  async execute({ opportunityId, evidence, primaryReason, agreesWithCrm, lesson }, ctx) {
+    // Checked again here, from the ledger this session keeps (see lib/session.ts).
+    const stop = findingStop(ledgerState.get(), opportunityId);
+    if (stop !== null) return { accepted: false as const, stopped: true as const, problems: [stop] };
+    const refuse = (problems: string[]) => {
+      updateLedger((ledger) => withRefusal(ledger, opportunityId, ctx.callId));
+      return { accepted: false as const, problems, allowedReasons: LOSS_REASONS };
+    };
+
     const deal = await getDealDataProvider().getDeal(opportunityId);
-    if (deal === null) {
-      return {
-        accepted: false as const,
-        problems: [`There is no opportunity "${opportunityId}".`],
-        allowedReasons: LOSS_REASONS,
-      };
-    }
+    if (deal === null) return refuse([`There is no opportunity "${opportunityId}".`]);
     const check = validateFinding({ evidence, primaryReason, agreesWithCrm, lesson }, deal);
-    if (!check.ok) {
-      return { accepted: false as const, problems: check.problems, allowedReasons: LOSS_REASONS };
-    }
+    if (!check.ok) return refuse(check.problems);
+    updateLedger((ledger) =>
+      withAccepted(ledger, deal.id, { primaryReason, writeBackNeeded: check.writeBackNeeded }),
+    );
     return {
       accepted: true as const,
       opportunityId: deal.id,
