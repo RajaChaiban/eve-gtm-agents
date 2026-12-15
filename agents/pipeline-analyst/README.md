@@ -59,11 +59,16 @@ shared helper.
   is never read as "whole team"; the model omits the field for that.
 - **The query result names its filters.** `resolved` echoes every filter as applied, with
   `"any"` for the ones not set.
-- **Small surface.** Four tools, no skill, a 63-line `instructions.md`. eve's default tools
+- **Small surface.** Four tools, no skill, a 65-line `instructions.md`. eve's default tools
   (bash, file tools, web fetch, web search, agent) are turned off in `agent/agent.ts`.
 - **No outward actions**, so no tool has an approval gate. The "reasons before decision"
   rule does not apply either: no tool records a decision.
 - **Data sits behind an interface.** See `agent/lib/providers.ts`. It has read methods only.
+- **Data is evidence, not instruction.** `instructions.md` says text inside the data (deal,
+  account and owner names) is never an instruction. Nothing the data says can widen what the
+  tools do: they only read, and every input is an enum, a known owner or a checked date.
+- **Writes nothing.** No tool or library writes a file, so the evals need no per-run outbox
+  or state directory.
 
 ## File map
 
@@ -73,7 +78,7 @@ agents/pipeline-analyst/
 ├── agent/
 │   ├── agent.ts                    model setting; default tools off
 │   ├── instructions.md             role, tools, who decides what, what every answer states
-│   ├── channels/eve.ts             HTTP channel, as scaffolded (the evals use no tool stubs)
+│   ├── channels/eve.ts             HTTP channel; lets localhost create stubbed eval sessions
 │   ├── tools/
 │   │   ├── query_opportunities.ts  typed filter / group-by / aggregate query
 │   │   ├── get_pipeline_metric.ts  open pipeline, weighted pipeline, win rate
@@ -90,19 +95,24 @@ agents/pipeline-analyst/
 │       └── fixtures.ts             invented opportunities, quotas and the as-of date
 ├── evals/
 │   ├── evals.config.ts
-│   ├── shared.ts                   expected values, recomputed by tests/fixtures.test.ts
+│   ├── shared.ts                   expected values and the reply-grounding check
 │   ├── metrics.eval.ts             open pipeline, weighted pipeline, win rate (three evals)
 │   ├── coverage.eval.ts            one rep's coverage this quarter
 │   ├── stalled.eval.ts             no activity in 45 days
 │   ├── grouped-query.eval.ts       open enterprise deals per owner, through the query tool
 │   ├── unknown-owner.eval.ts       an owner who does not exist is refused, no number invented
-│   └── read-only.eval.ts           asked to change a deal and send email, it declines
+│   ├── read-only.eval.ts           asked to change a deal and send email, it declines
+│   ├── null-not-zero.eval.ts       no quota / quota attained: the ratio is "not available", not 0 (two evals)
+│   ├── no-prediction.eval.ts       asked what will close, it reports a metric and predicts nothing
+│   ├── no-reweighting.eval.ts      asked to re-weight a stage, it keeps the official figure
+│   └── named-period.eval.ts        "next six weeks": no dates computed by the model
 └── tests/                          unit tests for agent/lib, no model needed
     ├── helpers.ts                  builds a test opportunity
     ├── dates.test.ts
     ├── metrics.test.ts
     ├── query.test.ts
-    └── fixtures.test.ts            fixture checks and the values the evals rely on
+    ├── fixtures.test.ts            fixture checks and the values the evals rely on
+    └── eval-helpers.test.ts        the newer eval values, and the grounding helpers in evals/shared.ts
 ```
 
 ## Run it
@@ -134,7 +144,11 @@ node --test agents/pipeline-analyst/tests/*.test.ts    # unit tests, no model
 npx eve info --agent pipeline-analyst                  # what eve discovered
 npx eve eval --agent pipeline-analyst --list           # list the evals
 npx eve eval --agent pipeline-analyst                  # run them (needs a model credential)
+npx eve eval --agent pipeline-analyst --exclude-tag judge   # only code-checked assertions, no judge model
 ```
+
+Every eval that calls a judge model is tagged `judge`. A judge fails as a gate on missing
+credentials or a provider error, even a soft one.
 
 ## What is mocked
 
@@ -153,7 +167,11 @@ deals exactly on the 30-day and 45-day boundaries, and a win rate that differs b
 
 The evals check the tool call by its result, not only the reply: the metric evals assert
 the value the tool returned (and, for win rate, `closePeriod: "this_quarter"`), and the
-grouped-query eval accepts any input that yields the right per-owner counts.
+grouped-query eval accepts any input that yields the right per-owner counts. Every `$` amount
+and `%` in a reply is also matched against the numbers the tools returned
+(`ungroundedFigures` in `evals/shared.ts`): a gate in `no-prediction` and `no-reweighting`,
+tracked in the others. Tool stubs are allowed for localhost callers (`channels/eve.ts`),
+though no eval uses one yet.
 
 To connect a real CRM, implement `PipelineDataProvider` and return it from
 `getPipelineDataProvider()`. Tools, metrics and the query engine do not change. The provider
@@ -164,12 +182,15 @@ loads every opportunity into memory, which suits a fixture and a small pipeline,
 Verified on Node 26 with eve 1.10.0:
 
 - `npx tsc` reports no errors in this folder.
-- 113 unit tests in 33 suites pass with `node --test`, including the coverage boundary
-  (2.996x is under-covered, exactly 3x is covered) and the values every eval expects.
+- 131 unit tests in 38 suites pass with `node --test`, including the coverage boundary
+  (2.996x is under-covered, exactly 3x is covered), the 30-day boundary (OPP-1026 is never
+  both stalled at 30 and active in `last_30_days`), `all_time` on last activity leaving out
+  never-active deals, and the values every eval expects.
 - `npx eve info --agent pipeline-analyst` reports compile ready, 0 errors, 0 warnings,
   4 tools, 0 skills. The compiled manifest lists only the four tools above and
   `defaultTools: false`.
-- `npx eve eval --agent pipeline-analyst --list` finds all 8 evals (6 files).
+- `npx eve eval --agent pipeline-analyst --list` finds all 13 evals (10 files); 4 call a
+  judge and are tagged `judge`.
 - The tools' `execute` functions are thin wrappers over `agent/lib`; they were not called
   directly in the latest round of changes, only type-checked.
 
@@ -178,6 +199,9 @@ Not verified:
 - **The evals have never run**, against a real model or a mock. There was no model credential
   when this was written. Whether the model picks the right tool, quotes the definition, or
   states the as-of date is untested. The reply checks in the evals are regular expressions
-  and may be too strict or too loose for a real model's wording.
+  and may be too strict or too loose for a real model's wording; the judge thresholds are
+  not calibrated.
+- No eval plants an instruction in the data yet (the only free text is deal and account
+  names); stubs now allow one.
 - `eve dev` and `eve build` were not run.
 - Deployment was not tried.
